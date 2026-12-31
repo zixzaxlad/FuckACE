@@ -93,7 +93,7 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
             }} />
             <Button size="small" disabled={busy} onClick={() => { void detectRoot(); }}>读取运行中的登录器目录</Button>
           </Box>
-          <Typography variant="body2" color="text.secondary" sx={{ my: 1 }}>预设来自 4K 截图：登录器客户区 1920×1152。坐标相对窗口左上角；QQ 需已登录，协议需已勾选，大区需已记住为艾欧尼亚。点击期间请勿操作鼠标。窗口大小或缩放变化后可重新录制。</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ my: 1 }}>预设来自 4K 截图，登录器客户区为 1920×1152。QQ 需已登录，协议需已勾选，大区需已记住为艾欧尼亚。请保持登录器在前台。首次点击前如遇更新，会等待登录页就绪后继续。开始点击后如遇更新、失焦或按钮不符，会停止引导。窗口大小或缩放变化后可重新录制。</Typography>
           <Box display="flex" flexDirection="column" gap={1}>
             {config.steps.map((step, index) => (
               <Box key={index} display="flex" alignItems="center" flexWrap="wrap" gap={1}>

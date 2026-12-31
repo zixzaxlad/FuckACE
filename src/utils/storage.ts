@@ -1,9 +1,11 @@
-import type { RestrictionSettings } from '../types/app';
+import type { OverlayPosition, RestrictionSettings } from '../types/app';
 
 interface Choices extends Partial<RestrictionSettings> {
   rememberChoices?: boolean;
   announcementsSeenKey?: string;
   darkMode?: boolean;
+  overlayEnabled?: boolean;
+  overlayPosition?: OverlayPosition;
   riskySwitchesMigrated?: boolean;
   autoMemoryCleanOnGameStart?: boolean;
   autoMemoryCleanThreshold?: number | null;

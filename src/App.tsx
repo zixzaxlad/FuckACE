@@ -15,6 +15,7 @@ import { RestrictionControlCard } from './components/RestrictionControlCard';
 import { SystemInfoCard } from './components/SystemInfoCard';
 import { AnnouncementsDialog } from './components/dialogs/AnnouncementsDialog';
 import { AceInspectionDialog } from './components/dialogs/AceInspectionDialog';
+import { GpuSpoofDialog } from './components/dialogs/GpuSpoofDialog';
 import { RiskSettingDialog } from './components/dialogs/RiskSettingDialog';
 import { UpdateDialog } from './components/dialogs/UpdateDialog';
 import { APP_VERSION } from './constants';
@@ -34,6 +35,7 @@ import {
   resetRegistryPriorityCommand,
   restrictProcesses,
   setAutoStartState,
+  setOverlayConfig,
   syncTrayState,
   type IoSampleMap,
   type LoggedCommandDefinition,
@@ -43,6 +45,8 @@ import { darkTheme, lightTheme } from './theme/appTheme';
 import type {
   LogEntry,
   MemoryCleanStatus,
+  OverlayConfig,
+  OverlayPosition,
   PerfDataPoint,
   ProcessPerformance,
   ProcessStatus,
@@ -75,8 +79,13 @@ function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [darkMode, setDarkMode] = useState(() => storage.getChoices().darkMode ?? true);
+  const [overlayEnabled, setOverlayEnabled] = useState(
+    () => storage.getChoices().overlayEnabled ?? false,
+  );
+  const [overlayPosition, setOverlayPosition] = useState<OverlayPosition>(() =>
+    storage.getChoices().overlayPosition === 'top-right' ? 'top-right' : 'top-left',
+  );
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
-  const logContainerRef = useRef<HTMLDivElement>(null);
   const [performance, setPerformance] = useState<ProcessPerformance[]>([]);
   const [perfHistory, setPerfHistory] = useState<PerfDataPoint[]>([]);
   const [enableCpuAffinity, setEnableCpuAffinity] = useState(true);
@@ -91,6 +100,7 @@ function App() {
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showAffinityDialog, setShowAffinityDialog] = useState(false);
   const [showAceInspection, setShowAceInspection] = useState(false);
+  const [showGpuSpoof, setShowGpuSpoof] = useState(false);
   const [pendingRiskSetting, setPendingRiskSetting] = useState<RestrictionSettingKey | null>(null);
   const [affinityCores, setAffinityCores] = useState<number[]>([]);
   const [exportingReport, setExportingReport] = useState(false);
@@ -104,7 +114,14 @@ function App() {
   const prevCleanPidsRef = useRef<Set<number>>(new Set());
 
   const gameProcesses = performance.map((process) => process.name.replace(/\.exe$/i, ''));
-  const { announcements, latestVersion, hasUpdate, fetchError } = useInitialData(APP_VERSION);
+  const {
+    announcements,
+    latestVersion,
+    hasUpdate,
+    fetchError,
+    loading: checkingVersion,
+    refresh,
+  } = useInitialData(APP_VERSION);
 
   const latestAnnouncementStamp = announcements.reduce<string>(
     (latest, announcement) => (announcement.created_at > latest ? announcement.created_at : latest),
@@ -147,7 +164,7 @@ function App() {
 
   const executeProcessRestriction = useCallback(async () => {
     try {
-      addLog('进程限制开始b（￣▽￣）d　');
+      addLog('进程优化开始b（￣▽￣）d　');
       setLoading(true);
 
       const result = await restrictProcesses({
@@ -188,7 +205,7 @@ function App() {
     ].filter(Boolean).join('+') || '标准模式';
 
     setIsMonitoring(true);
-    addLog(`执行进程限制 (${enabledModes})`);
+    addLog(`执行进程优化 (${enabledModes})`);
 
     try {
       await executeProcessRestriction();
@@ -350,19 +367,6 @@ function App() {
   }, [addLog, perfHistory, systemInfo]);
 
   useEffect(() => {
-    const container = logContainerRef.current;
-    if (!container) {
-      return;
-    }
-
-    // 用户上翻查看历史时不要被新日志拽回底部
-    const distanceToBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (distanceToBottom < 24) {
-      container.scrollTop = container.scrollHeight;
-    }
-  }, [logs]);
-
-  useEffect(() => {
     addLog('FuckACE已启动，开始法克ACE');
     void fetchSystemInfo();
     void checkAutoStart();
@@ -436,6 +440,8 @@ function App() {
       autoMemoryCleanThreshold,
       affinityCores,
       darkMode,
+      overlayEnabled,
+      overlayPosition,
     } as Parameters<typeof storage.saveChoices>[0] & {
       autoMemoryCleanOnGameStart: boolean;
     });
@@ -450,7 +456,19 @@ function App() {
     autoMemoryCleanThreshold,
     affinityCores,
     darkMode,
+    overlayEnabled,
+    overlayPosition,
   ]);
+
+  useEffect(() => {
+    const cached = storage.getChoices();
+    const initialEnabled = cached.overlayEnabled ?? false;
+    const initialPosition: OverlayPosition =
+      cached.overlayPosition === 'top-right' ? 'top-right' : 'top-left';
+    void setOverlayConfig(initialEnabled, initialPosition).catch((error) => {
+      console.error('初始化监控悬浮窗状态失败:', error);
+    });
+  }, []);
 
   useEffect(() => {
     if (!autoRestrict || !systemInfo?.is_admin) {
@@ -465,7 +483,7 @@ function App() {
 
     if (hasNewProcess && currentPids.size > 0) {
       setHasAutoRestricted(true);
-      addLog('检测到ACE进程，自动执行主动限制...');
+      addLog('检测到ACE进程，自动执行主动优化...');
       void executeProcessRestriction();
     }
   }, [
@@ -500,8 +518,10 @@ function App() {
 
     if (hasAutoRestricted) {
       addLog('ACE进程已关闭，显示窗口');
-      void getCurrentWindow().show();
-      void getCurrentWindow().setFocus();
+      const win = getCurrentWindow();
+      void win.unminimize().catch(() => {});
+      void win.show().catch(() => {});
+      void win.setFocus().catch(() => {});
     }
     setHasAutoRestricted(false);
   }, [addLog, hasAutoRestricted, performance]);
@@ -523,8 +543,10 @@ function App() {
     if (!hasUpdate) return;
     setShowUpdateDialog(true);
     // 自启动时窗口收在托盘，用户看不到弹窗：把窗口提到前台
-    void getCurrentWindow().show().catch(() => {});
-    void getCurrentWindow().setFocus().catch(() => {});
+    const win = getCurrentWindow();
+    void win.unminimize().catch(() => {});
+    void win.show().catch(() => {});
+    void win.setFocus().catch(() => {});
   }, [hasUpdate]);
 
   // 托盘右键菜单的动作转发：菜单由 Rust 侧持有，这里执行与前端的同一套逻辑
@@ -551,6 +573,18 @@ function App() {
     };
   }, [executeOnce, performCleanup, toggleAutoStartup]);
 
+  // 独立生命周期订阅：热键 Alt+Shift+O 或托盘切换悬浮窗时同步前端开关与缓存，不随其他业务状态重建解绑
+  useEffect(() => {
+    const unlistenPromise = listen<OverlayConfig>('overlay://state-changed', (event) => {
+      setOverlayEnabled(event.payload.enabled);
+      setOverlayPosition(event.payload.position);
+    });
+
+    return () => {
+      void unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, []);
+
   const trayStatusText = useMemo(() => {
     if (!hasAceProcess(performance)) {
       return 'ACE: 未运行';
@@ -565,7 +599,7 @@ function App() {
     const foundTargets = targets.filter(([found]) => found);
     const allRestricted = foundTargets.length > 0 && foundTargets.every(([, restricted]) => restricted);
 
-    return allRestricted ? 'ACE: 运行中 · 已限制' : 'ACE: 运行中 · 未限制';
+    return allRestricted ? 'ACE: 运行中 · 已优化' : 'ACE: 运行中 · 未优化';
   }, [performance, processStatus]);
 
   useEffect(() => {
@@ -596,6 +630,28 @@ function App() {
   const toggleDarkMode = () => {
     setDarkMode((currentValue) => !currentValue);
   };
+
+  const handleToggleOverlay = useCallback(
+    (enabled: boolean) => {
+      setOverlayEnabled(enabled);
+      void setOverlayConfig(enabled, overlayPosition).catch((error) => {
+        console.error('切换监控悬浮窗失败:', error);
+        addLog(`切换监控悬浮窗失败: ${error}`);
+      });
+    },
+    [addLog, overlayPosition],
+  );
+
+  const handleChangeOverlayPosition = useCallback(
+    (position: OverlayPosition) => {
+      setOverlayPosition(position);
+      void setOverlayConfig(overlayEnabled, position).catch((error) => {
+        console.error('切换悬浮窗位置失败:', error);
+        addLog(`切换悬浮窗位置失败: ${error}`);
+      });
+    },
+    [addLog, overlayEnabled],
+  );
 
   const openExternalLink = async (url: string) => {
     try {
@@ -642,7 +698,10 @@ function App() {
           hasUpdate={hasUpdate}
           darkMode={darkMode}
           onOpenAnnouncements={openAnnouncements}
-          onOpenUpdates={() => setShowUpdateDialog(true)}
+          onOpenUpdates={() => {
+            void refresh();
+            setShowUpdateDialog(true);
+          }}
           onOpenBilibiliHome={() => {
             void openExternalLink('https://space.bilibili.com/309820452');
           }}
@@ -659,7 +718,11 @@ function App() {
             <PerformancePanel
               history={displayedHistory}
               exportingReport={exportingReport}
+              overlayEnabled={overlayEnabled}
+              overlayPosition={overlayPosition}
               onExportReport={generateReport}
+              onToggleOverlay={handleToggleOverlay}
+              onChangeOverlayPosition={handleChangeOverlayPosition}
             />
             <Box display="flex" flexDirection="column" gap={1} sx={{ flex: 1, minWidth: 0, maxWidth: '100%', overflow: 'hidden' }}>
               <SystemInfoCard systemInfo={systemInfo} />
@@ -700,12 +763,13 @@ function App() {
               onToggleAutoStartup={toggleAutoStartup}
               onOpenAffinitySettings={() => setShowAffinityDialog(true)}
               onOpenAceInspection={() => setShowAceInspection(true)}
+              onOpenGpuSpoof={() => setShowGpuSpoof(true)}
               onExecute={executeOnce}
             />
           </Box>
 
           </Box>
-          <LogPanel logs={logs} containerRef={logContainerRef} />
+          <LogPanel logs={logs} />
         </Box>
 
         {/* 公告对话框 */}
@@ -718,6 +782,8 @@ function App() {
         <UpdateDialog
           open={showUpdateDialog}
           hasUpdate={hasUpdate}
+          checking={checkingVersion}
+          fetchFailed={fetchError}
           latestVersion={latestVersion}
           onClose={() => setShowUpdateDialog(false)}
           onDownload={() => {
@@ -745,6 +811,12 @@ function App() {
         <AceInspectionDialog
           open={showAceInspection}
           onClose={() => setShowAceInspection(false)}
+        />
+
+        <GpuSpoofDialog
+          open={showGpuSpoof}
+          onClose={() => setShowGpuSpoof(false)}
+          isAdmin={isAdmin}
         />
 
         <FetchErrorSnackbar open={fetchError} />

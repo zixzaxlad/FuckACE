@@ -1,3 +1,6 @@
+mod login_screen;
+
+use login_screen::{LoginScreen, LoginView};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,15 +11,13 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, State};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowThreadProcessId, IsWindowVisible, SetCursorPos, SetForegroundWindow, ShowWindow,
-    WindowFromPoint, GA_ROOT, SW_RESTORE,
+    GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, WindowFromPoint, GA_ROOT,
+    GUITHREADINFO, WM_LBUTTONDOWN, WM_LBUTTONUP,
 };
 
 #[derive(Default)]
@@ -73,14 +74,13 @@ fn validate_steps(config: &LaunchConfig) -> Result<(), String> {
         return Err("请先录制快捷登录、选择大区和进入游戏的点击步骤".into());
     }
     for step in &config.steps {
-        let relative = step
-            .executable
-            .strip_prefix(&config.root)
-            .map_err(|_| format!("{}：录制窗口不属于当前 LOL 目录，请重新录制", step.label))?;
-        if relative
-            .components()
-            .any(|part| !matches!(part, std::path::Component::Normal(_)))
-            || step.width <= 0
+        if !same_path(&step.executable, &config.root.join("Launcher/Client.exe")) {
+            return Err(format!(
+                "{}：录制窗口不是当前 LOL 原生登录器，请重新录制",
+                step.label
+            ));
+        }
+        if step.width <= 0
             || step.height <= 0
             || step.x < 0
             || step.y < 0
@@ -152,51 +152,38 @@ pub async fn capture_lol_click(
     }
 }
 
-unsafe extern "system" fn collect_windows(window: HWND, parameter: LPARAM) -> BOOL {
-    if IsWindowVisible(window).as_bool() {
-        let windows = &mut *(parameter.0 as *mut Vec<HWND>);
-        windows.push(window);
+fn installing_update<'a>(
+    root: &Path,
+    paths: impl Iterator<Item = &'a Path>,
+) -> Result<bool, String> {
+    let client = root.join("LeagueClient/LeagueClient.exe");
+    let installer = root.join("Launcher/tcls/UpdateInstaller.exe");
+    // TinyDL 和 TenioDL 也用于启动检查，不能单凭下载进程判定正在安装。
+    let mut installing = false;
+    for path in paths {
+        if same_path(path, &client) {
+            return Err("LOL 客户端已启动，已停止登录操作".into());
+        }
+        installing |= same_path(path, &installer);
     }
-    BOOL(1)
+    Ok(installing)
 }
 
-fn find_window(step: &ClickStep) -> Result<Option<HWND>, String> {
-    let mut windows: Vec<HWND> = Vec::new();
+fn find_window(step: &ClickStep, system: &System) -> Result<Option<HWND>, String> {
     unsafe {
-        EnumWindows(
-            Some(collect_windows),
-            LPARAM(&mut windows as *mut _ as isize),
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    let system = process_system();
-    let mut matches = Vec::new();
-    for window in windows {
+        let window = GetForegroundWindow();
         let mut pid = 0;
-        unsafe {
-            GetWindowThreadProcessId(window, Some(&mut pid));
-        }
-        if system
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if !system
             .process(Pid::from_u32(pid))
             .and_then(|process| process.exe())
             .is_some_and(|path| same_path(path, &step.executable))
         {
-            let mut rect = RECT::default();
-            unsafe {
-                GetClientRect(window, &mut rect).map_err(|error| error.to_string())?;
-            }
-            if rect.right == step.width && rect.bottom == step.height {
-                matches.push(window);
-            }
+            return Ok(None);
         }
-    }
-    match matches.len() {
-        0 => Ok(None),
-        1 => Ok(Some(matches[0])),
-        _ => Err(format!(
-            "{}：发现多个相同的窗口，请关闭多余窗口",
-            step.label
-        )),
+        let mut rect = RECT::default();
+        GetClientRect(window, &mut rect).map_err(|error| error.to_string())?;
+        Ok((rect.right == step.width && rect.bottom == step.height).then_some(window))
     }
 }
 
@@ -222,8 +209,7 @@ fn wait(cancelled: &AtomicBool, duration: Duration) -> Result<(), String> {
     check_cancel(cancelled)
 }
 
-fn ace_ready(ace: &Path) -> Result<bool, String> {
-    let system = process_system();
+fn ace_ready(ace: &Path, system: &System) -> Result<bool, String> {
     let mut found = false;
     for process in system.processes().values() {
         if process.name().eq_ignore_ascii_case("SGuard64.exe") {
@@ -250,27 +236,43 @@ fn start_program(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn wait_with_ace(cancelled: &AtomicBool, duration: Duration, ace: &Path) -> Result<(), String> {
-    let started = Instant::now();
-    while started.elapsed() < duration {
-        check_cancel(cancelled)?;
-        if !ace_ready(ace)? {
-            start_program(ace)?;
+// 首次点击前允许登录器自行重启。换窗或按钮消失后，之前累计的等待时间作废。
+fn stable_login(
+    ready: &mut Option<(HWND, Duration)>,
+    current: Option<HWND>,
+    view: LoginView,
+    now: Duration,
+    delay: Duration,
+) -> Option<HWND> {
+    let Some(window) = current.filter(|_| view == LoginView::Ready) else {
+        *ready = None;
+        return None;
+    };
+    if let Some((previous, since)) = *ready {
+        if window == previous {
+            return (now - since >= delay).then_some(window);
         }
-        wait(cancelled, Duration::from_millis(500))?;
     }
-    check_cancel(cancelled)
+    *ready = Some((window, now));
+    None
 }
 
-fn click(step: &ClickStep, window: HWND) -> Result<(), String> {
+fn click_target(step: &ClickStep, window: HWND) -> Result<(HWND, LPARAM), String> {
     unsafe {
-        let _ = ShowWindow(window, SW_RESTORE);
-        SetForegroundWindow(window)
-            .ok()
-            .map_err(|_| "无法将登录窗口切到前台，请关闭遮挡窗口后重试".to_string())?;
-        std::thread::sleep(Duration::from_millis(200));
-        if GetAncestor(GetForegroundWindow(), GA_ROOT) != window {
-            return Err("登录窗口未获得焦点，已停止点击".into());
+        if GetForegroundWindow() != window
+            || IsIconic(window).as_bool()
+            || !IsWindowVisible(window).as_bool()
+            || !IsWindowEnabled(window).as_bool()
+        {
+            return Err("LOL 登录器不在前台或不可操作，已停止点击".into());
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(0, &mut info).map_err(|e| e.to_string())?;
+        if info.hwndActive != window || GetAncestor(info.hwndFocus, GA_ROOT) != window {
+            return Err("焦点不在 LOL 登录器内，已停止点击".into());
         }
         let mut point = POINT {
             x: step.x,
@@ -279,22 +281,43 @@ fn click(step: &ClickStep, window: HWND) -> Result<(), String> {
         ClientToScreen(window, &mut point)
             .ok()
             .map_err(|error| error.to_string())?;
-        if GetAncestor(WindowFromPoint(point), GA_ROOT) != window {
+        let target = WindowFromPoint(point);
+        if GetAncestor(target, GA_ROOT) != window {
             return Err("目标按钮被其他窗口遮挡，已停止点击".into());
         }
-        SetCursorPos(point.x, point.y).map_err(|error| error.to_string())?;
-        let inputs = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        });
-        if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) != inputs.len() as u32 {
-            return Err("Windows 未接受完整点击输入，已停止引导".into());
+        ScreenToClient(target, &mut point)
+            .ok()
+            .map_err(|error| error.to_string())?;
+        let coords = LPARAM(((point.y as u16 as usize) << 16 | point.x as u16 as usize) as isize);
+        Ok((target, coords))
+    }
+}
+
+fn click(
+    step: &ClickStep,
+    window: HWND,
+    screen: &mut LoginScreen,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
+    let (target, coords) = click_target(step, window)?;
+    match screen.inspect(window, step)? {
+        LoginView::Updating => return Err("登录器正在更新，已停止点击".into()),
+        LoginView::Waiting => {
+            return Err(format!(
+                "{}：未识别到对应按钮或坐标不在按钮内，已停止引导",
+                step.label
+            ))
         }
+        LoginView::Ready => {}
+    }
+    if click_target(step, window)? != (target, coords) {
+        return Err("登录器目标已变化，已停止点击".into());
+    }
+    check_cancel(cancelled)?;
+    // 定向发送给命中按钮的子窗口，避免切换前台时全局鼠标输入落到网页。
+    unsafe {
+        PostMessageW(target, WM_LBUTTONDOWN, WPARAM(1), coords).map_err(|e| e.to_string())?;
+        PostMessageW(target, WM_LBUTTONUP, WPARAM(0), coords).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -311,21 +334,34 @@ fn run(app: &AppHandle, config: &LaunchConfig, cancelled: &AtomicBool) -> Result
             return Err(format!("游戏文件不存在：{}", path.display()));
         }
     }
-    let system = process_system();
-    if system
-        .processes()
-        .values()
-        .any(|process| process.exe().is_some_and(|path| same_path(path, &client)))
-    {
-        return Err("LOL 客户端已运行，请先退出再执行完整自动引导".into());
+    let started = Instant::now();
+    let mut system = process_system();
+    if installing_update(
+        &config.root,
+        system.processes().values().filter_map(|p| p.exe()),
+    )? {
+        emit(app, "等待 LOL 安装程序退出，期间不会点击…")?;
+        loop {
+            wait(cancelled, Duration::from_millis(500))?;
+            system = process_system();
+            if !installing_update(
+                &config.root,
+                system.processes().values().filter_map(|p| p.exe()),
+            )? {
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(120) {
+                return Err("安装程序仍在运行，已停止引导".into());
+            }
+        }
     }
     crate::game_mode::ensure_enabled(app)?;
     emit(app, "正在启动游戏内置 ACE…")?;
-    if !ace_ready(&ace)? {
+    if !ace_ready(&ace, &system)? {
         start_program(&ace)?;
     }
     let started = Instant::now();
-    while !ace_ready(&ace)? {
+    while !ace_ready(&ace, &process_system())? {
         if started.elapsed() > Duration::from_secs(20) {
             return Err("内置 ACE 未在 20 秒内启动".into());
         }
@@ -339,45 +375,97 @@ fn run(app: &AppHandle, config: &LaunchConfig, cancelled: &AtomicBool) -> Result
     if !launcher_open {
         start_program(&launcher)?;
     }
-    for step in &config.steps {
-        emit(app, &format!("等待窗口：{}", step.label))?;
+    let mut screen = LoginScreen::load(&config.root)?;
+    let first = &config.steps[0];
+    emit(app, "等待 LOL 登录器进入登录页，请保持登录器在前台…")?;
+    let started = Instant::now();
+    let delay = Duration::from_secs(first.delay_seconds);
+    let mut previous = LoginView::Waiting;
+    let mut ready = None;
+    let window = loop {
+        check_cancel(cancelled)?;
+        let system = process_system();
+        let installing = installing_update(
+            &config.root,
+            system.processes().values().filter_map(|p| p.exe()),
+        )?;
+        let current = find_window(first, &system)?;
+        let view = if installing {
+            LoginView::Updating
+        } else if let Some(window) = current {
+            if !ace_ready(&ace, &system)? {
+                start_program(&ace)?;
+            }
+            screen.inspect(window, first)?
+        } else {
+            LoginView::Waiting
+        };
+        if view != previous {
+            match view {
+                LoginView::Updating => emit(app, "等待 LOL 更新完成，期间不会点击…")?,
+                LoginView::Waiting => emit(app, "等待前台登录器显示登录按钮…")?,
+                LoginView::Ready => emit(
+                    app,
+                    &format!(
+                        "{}：已识别按钮，等待 {} 秒后复核",
+                        first.label, first.delay_seconds
+                    ),
+                )?,
+            }
+            previous = view;
+        }
+        if let Some(window) = stable_login(&mut ready, current, view, started.elapsed(), delay) {
+            break window;
+        }
+        if started.elapsed() >= Duration::from_secs(120) + delay {
+            return Err("等待登录页超时，未执行点击，请检查更新进度和登录器窗口".into());
+        }
+        wait(cancelled, Duration::from_millis(500))?;
+    };
+    click(first, window, &mut screen, cancelled)?;
+    emit(app, &format!("已发送点击：{}", first.label))?;
+    for step in &config.steps[1..] {
+        emit(
+            app,
+            &format!("{}：等待 {} 秒后检查按钮", step.label, step.delay_seconds),
+        )?;
+        let delay = Duration::from_secs(step.delay_seconds);
         let started = Instant::now();
         loop {
             check_cancel(cancelled)?;
-            if !ace_ready(&ace)? {
-                start_program(&ace)?;
+            let system = process_system();
+            if installing_update(
+                &config.root,
+                system.processes().values().filter_map(|p| p.exe()),
+            )? {
+                return Err("LOL 正在安装更新，已停止引导".into());
             }
-            if find_window(step)?.is_some() {
-                break;
-            }
-            if started.elapsed() > Duration::from_secs(120) {
+            if find_window(step, &system)? != Some(window) {
                 return Err(format!(
-                    "{}：120 秒内未找到录制窗口；请检查登录状态、窗口大小和缩放",
+                    "{}：登录器失焦、重建或大小改变，已停止引导",
                     step.label
                 ));
             }
+            if !ace_ready(&ace, &system)? {
+                start_program(&ace)?;
+            }
+            if started.elapsed() >= delay {
+                break;
+            }
             wait(cancelled, Duration::from_millis(500))?;
         }
-        emit(
-            app,
-            &format!("{}：等待 {} 秒后点击", step.label, step.delay_seconds),
-        )?;
-        wait_with_ace(cancelled, Duration::from_secs(step.delay_seconds), &ace)?;
-        // 等待期间窗口可能关闭或重建，点击前重新定位。
-        let current = find_window(step)?
-            .ok_or_else(|| format!("{}：目标窗口已关闭或大小改变", step.label))?;
-        check_cancel(cancelled)?;
-        click(step, current)?;
-        emit(app, &format!("已点击：{}", step.label))?;
+        click(step, window, &mut screen, cancelled)?;
+        emit(app, &format!("已发送点击：{}", step.label))?;
     }
     emit(app, "点击完成，等待 LOL 客户端启动…")?;
     let started = Instant::now();
     loop {
         check_cancel(cancelled)?;
-        if !ace_ready(&ace)? {
+        let system = process_system();
+        if !ace_ready(&ace, &system)? {
             start_program(&ace)?;
         }
-        if process_system()
+        if system
             .processes()
             .values()
             .any(|process| process.exe().is_some_and(|path| same_path(path, &client)))
@@ -443,10 +531,54 @@ mod tests {
             steps: vec![step],
         };
         assert!(validate_steps(&config(step.clone())).is_err());
+        step.executable = "D:/LOL/Launcher/qbblinktrial/browser.exe".into();
+        assert!(validate_steps(&config(step.clone())).is_err());
         step.executable = "D:/LOL/Launcher/Client.exe".into();
+        assert!(click_target(&step, unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow()
+        })
+        .is_err());
         assert!(validate_steps(&config(step.clone())).is_ok());
         step.x = 800;
         assert!(validate_steps(&config(step)).is_err());
+    }
+
+    #[test]
+    fn download_helpers_alone_do_not_mean_an_update_is_installing() {
+        let root = Path::new("D:/LOL");
+        let paths = [
+            r"D:\LOL\Launcher\TinyDL.exe",
+            "D:/LOL/Launcher/tcls/Tenio/TenioDL/TenioDL.exe",
+            "D:/Other/Launcher/tcls/UpdateInstaller.exe",
+        ];
+        assert!(!installing_update(root, paths.iter().map(Path::new)).unwrap());
+        let installer = Path::new("D:/LOL/Launcher/tcls/UpdateInstaller.exe");
+        assert!(installing_update(root, [installer].into_iter()).unwrap());
+        let client = Path::new("D:/LOL/LeagueClient/LeagueClient.exe");
+        assert!(installing_update(root, [installer, client].into_iter()).is_err());
+    }
+
+    #[test]
+    fn startup_waits_for_stable_login_after_update_or_restart() {
+        let mut ready = None;
+        let first = HWND(1 as _);
+        let second = HWND(2 as _);
+        let mut poll = |window, view, seconds| {
+            stable_login(
+                &mut ready,
+                window,
+                view,
+                Duration::from_secs(seconds),
+                Duration::from_secs(8),
+            )
+        };
+        assert_eq!(poll(Some(first), LoginView::Ready, 0), None);
+        assert_eq!(poll(Some(first), LoginView::Updating, 8), None);
+        assert_eq!(poll(None, LoginView::Waiting, 45), None);
+        assert_eq!(poll(Some(first), LoginView::Ready, 46), None);
+        assert_eq!(poll(Some(second), LoginView::Ready, 54), None);
+        assert_eq!(poll(Some(second), LoginView::Ready, 61), None);
+        assert_eq!(poll(Some(second), LoginView::Ready, 62), Some(second));
     }
 
     #[test]
