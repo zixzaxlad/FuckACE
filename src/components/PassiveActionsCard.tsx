@@ -1,4 +1,6 @@
-import { Box, Button, Paper, Typography } from '@mui/material';
+import { useMemo, useState } from 'react';
+import { Tooltip } from '@mui/material';
+import { SearchIcon } from './Icons';
 
 interface PassiveActionItem {
   id: string;
@@ -23,63 +25,129 @@ export function PassiveActionsCard({
   onCheckRegistry,
   onResetRegistry,
 }: PassiveActionsCardProps) {
+  const [query, setQuery] = useState('');
+
+  const filteredActions = useMemo(() => {
+    const keyword = query.trim().toLowerCase();
+    if (!keyword) return actions;
+    return actions.filter(
+      (item) =>
+        item.label.toLowerCase().includes(keyword) ||
+        item.id.toLowerCase().includes(keyword),
+    );
+  }, [actions, query]);
+
   return (
-    <Paper elevation={2} sx={{ p: 1.5, flex: 1, minWidth: 0, maxWidth: '100%', display: 'flex', flexDirection: 'column' }}>
-      <Typography variant="subtitle1" gutterBottom sx={{ mb: 0.5, fontWeight: 600 }}>
-        被动优化(开游戏前使用)
-      </Typography>
-      <Box display="flex" flexDirection="column" gap={0.4} sx={{ flex: 1 }}>
-        <Button
-          variant="contained"
-          onClick={onLowerAcePriority}
-          disabled={loading || !isAdmin}
-          color="error"
-          size="small"
-          fullWidth
-          sx={{ py: 0.3, fontSize: '0.75rem' }}
-        >
-          降低ACE优先级
-        </Button>
-        <Box display="grid" gridTemplateColumns="1fr 1fr 1fr" gap={0.4}>
-          {actions.map((action) => (
-            <Button
-              key={action.id}
-              variant="contained"
-              onClick={action.onClick}
-              disabled={loading || !isAdmin}
-              color="success"
-              size="small"
-              sx={{ py: 0.3, fontSize: '0.7rem', whiteSpace: 'nowrap' }}
-            >
-              {action.label}
-            </Button>
-          ))}
-        </Box>
-        <Box display="flex" gap={0.4}>
-          <Button
-            variant="outlined"
-            onClick={onCheckRegistry}
+    <div className="fa-view-pad">
+      <div className="fa-registry-head">
+        <div>
+          <div className="fa-status-title" style={{ fontSize: 14 }}>
+            被动限制（注册表预设）
+          </div>
+          <div className="fa-row-sub" style={{ marginTop: 2 }}>
+            开游戏前写入 IFEO 进程调度优先级，无需常驻即可生效
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="fa-btn fa-btn-outline fa-btn-sm"
             disabled={loading}
-            color="info"
-            size="small"
-            fullWidth
-            sx={{ py: 0.3, fontSize: '0.7rem' }}
+            onClick={onCheckRegistry}
           >
             检查状态
-          </Button>
-          <Button
-            variant="outlined"
-            onClick={onResetRegistry}
+          </button>
+
+          <button
+            type="button"
+            className="fa-btn fa-btn-outline fa-btn-sm"
             disabled={loading || !isAdmin}
-            color="warning"
-            size="small"
-            fullWidth
-            sx={{ py: 0.3, fontSize: '0.7rem' }}
+            onClick={onResetRegistry}
           >
             恢复默认
-          </Button>
-        </Box>
-      </Box>
-    </Paper>
+          </button>
+
+          <Tooltip
+            title={
+              !isAdmin
+                ? '需要以管理员身份运行'
+                : '将 ACE 相关进程写入低优先级注册表策略'
+            }
+            arrow
+          >
+            <span>
+              <button
+                type="button"
+                className="fa-btn fa-btn-solid fa-btn-sm"
+                disabled={loading || !isAdmin}
+                onClick={onLowerAcePriority}
+              >
+                降低 ACE 优先级
+              </button>
+            </span>
+          </Tooltip>
+        </div>
+      </div>
+
+      <div className="fa-sec-head" style={{ marginBottom: 0 }}>
+        <span className="fa-sec-label">
+          单款游戏优化（{filteredActions.length} / {actions.length}）
+        </span>
+
+        <div className="fa-search-wrap">
+          <span className="fa-search-icon">
+            <SearchIcon />
+          </span>
+          <input
+            type="search"
+            className="fa-search-input"
+            placeholder="搜索游戏..."
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            aria-label="搜索游戏优化"
+          />
+        </div>
+      </div>
+
+      {!isAdmin && (
+        <div className="fa-row-sub" style={{ color: 'var(--fa-warn)' }}>
+          当前未以管理员权限运行，写入注册表优化需要管理员权限。
+        </div>
+      )}
+
+      {filteredActions.length === 0 ? (
+        <div
+          className="fa-row-sub"
+          style={{
+            padding: '28px 0',
+            textAlign: 'center',
+            fontSize: 12.5,
+          }}
+        >
+          未找到匹配「{query}」的游戏优化项
+        </div>
+      ) : (
+        <div className="fa-game-grid">
+          {filteredActions.map((action) => {
+            const cleanName = action.label.replace(/优化$/, '');
+            return (
+              <button
+                key={action.id}
+                type="button"
+                className="fa-game-cell"
+                disabled={loading || !isAdmin}
+                onClick={action.onClick}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {cleanName}
+                </span>
+                <span className="fa-game-cell-act">优化</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

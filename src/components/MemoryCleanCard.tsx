@@ -1,16 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { RocketLaunch as RocketIcon } from '@mui/icons-material';
-import {
-  Box,
-  Button,
-  LinearProgress,
-  Paper,
-  Slider,
-  Stack,
-  Switch,
-  Tooltip,
-  Typography,
-} from '@mui/material';
+import { Slider, Tooltip } from '@mui/material';
 import type { MemoryCleanStatus } from '../types/app';
 
 interface MemoryCleanCardProps {
@@ -22,6 +11,8 @@ interface MemoryCleanCardProps {
   onThresholdChange: (threshold: number | null) => void;
   onCleanNow: () => void;
 }
+
+const SEGMENT_COUNT = 24;
 
 export function MemoryCleanCard({
   status,
@@ -47,107 +38,107 @@ export function MemoryCleanCard({
 
   const usedGb = status?.used_memory_gb ?? 0;
   const totalGb = status?.total_memory_gb ?? 0;
+  const litSegments = Math.round((memoryPercent / 100) * SEGMENT_COUNT);
+  const toneClass =
+    memoryPercent >= 85 ? 'danger' : memoryPercent >= 70 ? 'warn' : '';
 
   return (
-    <Paper elevation={2} sx={{ p: 1, flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.3 }}>
-        <Stack direction="row" spacing={0.5} alignItems="center">
-          <RocketIcon sx={{ fontSize: 16 }} color="primary" />
-          <Typography variant="subtitle2" fontWeight={600}>
-            内存加速(新)
-          </Typography>
-        </Stack>
-        <Stack direction="row" spacing={0.8} alignItems="center">
-          <Tooltip
-            title="检测到游戏启动时自动执行一次内存清理"
-            placement="bottom"
-            arrow
-          >
-            <Stack direction="row" spacing={0.3} alignItems="center" sx={{ cursor: 'help' }}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.6rem' }}>
-                游戏前
-              </Typography>
-              <Switch
-                size="small"
-                checked={autoMemoryCleanEnabled}
-                onChange={(event) => onAutoMemoryCleanChange(event.target.checked)}
-                color="primary"
-                sx={{ transform: 'scale(0.75)', m: 0 }}
-              />
-            </Stack>
-          </Tooltip>
-          <Tooltip
-            title="内存占用达到设定阈值时自动清理，5分钟内不重复触发"
-            placement="bottom"
-            arrow
-          >
-            <Stack direction="row" spacing={0.3} alignItems="center" sx={{ cursor: 'help' }}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.6rem' }}>
-                阈值
-              </Typography>
-              <Switch
-                size="small"
-                checked={autoMemoryCleanThreshold !== null}
-                onChange={(event) => onThresholdChange(event.target.checked ? lastThresholdRef.current : null)}
-                color="primary"
-                sx={{ transform: 'scale(0.75)', m: 0 }}
-              />
-            </Stack>
-          </Tooltip>
-        </Stack>
-      </Stack>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="fa-sec-head" style={{ marginBottom: 0 }}>
+        <span className="fa-sec-label">内存加速</span>
+        <button
+          type="button"
+          className="fa-btn fa-btn-outline fa-btn-sm"
+          disabled={cleaning}
+          onClick={onCleanNow}
+        >
+          {cleaning ? '清理中...' : '立即清理'}
+        </button>
+      </div>
 
-      <Box sx={{ mb: 0.8 }}>
-        <Stack direction="row" spacing={0.8} alignItems="baseline">
-          <Typography variant="h6" fontWeight={700} color="primary.main" sx={{ lineHeight: 1.2 }}>
-            {memoryPercent.toFixed(0)}%
-          </Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.65rem' }}>
-            内存占用
-          </Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.65rem', ml: 'auto' }}>
-            {usedGb.toFixed(1)} / {totalGb.toFixed(1)} GB
-          </Typography>
-        </Stack>
-        <LinearProgress
-          variant="determinate"
-          value={memoryPercent}
-          color={memoryPercent >= 85 ? 'error' : memoryPercent >= 70 ? 'warning' : 'primary'}
-          sx={{ height: 6, borderRadius: 3, mt: 0.3 }}
-        />
-      </Box>
+      <div className="fa-mem-readout">
+        <div>
+          <span className="fa-mem-num">{status ? memoryPercent.toFixed(0) : '--'}</span>
+          <span className="fa-mem-unit">%</span>
+        </div>
+        <span className="fa-mem-gb">
+          {status ? `${usedGb.toFixed(1)} / ${totalGb.toFixed(1)} GB` : '读取中...'}
+        </span>
+      </div>
 
-      {autoMemoryCleanThreshold !== null && (
-        <Stack direction="row" spacing={0.8} alignItems="center" sx={{ mb: 0.8 }}>
-          <Slider
-            size="small"
-            value={autoMemoryCleanThreshold}
-            min={50}
-            max={95}
-            step={5}
-            onChange={(_, value) => onThresholdChange(value as number)}
-            marks
-            sx={{ flex: 1, py: 0, my: 0 }}
-            valueLabelDisplay="off"
-          />
-          <Typography variant="caption" color="primary" sx={{ fontSize: '0.65rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
-            {autoMemoryCleanThreshold}%
-          </Typography>
-        </Stack>
-      )}
-
-      <Button
-        variant="contained"
-        color="primary"
-        size="small"
-        fullWidth
-        disabled={cleaning}
-        onClick={onCleanNow}
-        startIcon={<RocketIcon sx={{ fontSize: 16 }} />}
-        sx={{ fontWeight: 600, py: 0.4, fontSize: '0.75rem', mt: 'auto' }}
+      <div
+        className="fa-seg-meter"
+        role="progressbar"
+        aria-label="系统内存占用"
+        aria-valuenow={Math.round(memoryPercent)}
+        aria-valuemin={0}
+        aria-valuemax={100}
       >
-        {cleaning ? '清理中...' : '立即清理'}
-      </Button>
-    </Paper>
+        {Array.from({ length: SEGMENT_COUNT }, (_, idx) => (
+          <span
+            key={idx}
+            className={`fa-seg-cell ${idx < litSegments ? `lit ${toneClass}` : ''}`}
+          />
+        ))}
+      </div>
+
+      <div className="fa-group" style={{ marginTop: 2 }}>
+        <Tooltip title="检测到游戏启动时自动执行一次内存清理" placement="top" arrow>
+          <div className="fa-row fa-row-compact">
+            <span className="fa-row-title" style={{ fontSize: 12 }}>
+              游戏启动前自动清理
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoMemoryCleanEnabled}
+              aria-label="游戏启动前自动清理"
+              className="fa-switch"
+              onClick={() => onAutoMemoryCleanChange(!autoMemoryCleanEnabled)}
+            />
+          </div>
+        </Tooltip>
+
+        <Tooltip title="内存占用达到设定阈值时自动清理，5 分钟内不重复触发" placement="top" arrow>
+          <div className="fa-row fa-row-compact">
+            <span className="fa-row-title" style={{ fontSize: 12 }}>
+              超阈值自动清理
+              {autoMemoryCleanThreshold !== null && (
+                <span className="fa-status-meta">{autoMemoryCleanThreshold}%</span>
+              )}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoMemoryCleanThreshold !== null}
+              aria-label="超阈值自动清理"
+              className="fa-switch"
+              onClick={() =>
+                onThresholdChange(
+                  autoMemoryCleanThreshold !== null ? null : lastThresholdRef.current,
+                )
+              }
+            />
+          </div>
+        </Tooltip>
+
+        {autoMemoryCleanThreshold !== null && (
+          <div className="fa-row fa-row-compact" style={{ paddingTop: 6, paddingBottom: 6 }}>
+            <Slider
+              size="small"
+              value={autoMemoryCleanThreshold}
+              min={50}
+              max={95}
+              step={5}
+              marks
+              valueLabelDisplay="off"
+              aria-label="自动清理内存阈值"
+              onChange={(_, value) => onThresholdChange(value as number)}
+              sx={{ py: 0.5, my: 0, flex: 1 }}
+            />
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

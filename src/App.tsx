@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Box, Container, CssBaseline, ThemeProvider } from '@mui/material';
-import { AppHeader } from './components/AppHeader';
-import { AffinityCoreDialog } from './components/dialogs/AffinityCoreDialog';
+import { CssBaseline, ThemeProvider } from '@mui/material';
+import { AppHeader, type AppTab } from './components/AppHeader';
+import { FooterBar } from './components/FooterBar';
 import { FetchErrorSnackbar } from './components/FetchErrorSnackbar';
 import { LogPanel } from './components/LogPanel';
 import { LolLauncherCard } from './components/LolLauncherCard';
@@ -12,9 +12,10 @@ import { MemoryCleanCard } from './components/MemoryCleanCard';
 import { PassiveActionsCard } from './components/PassiveActionsCard';
 import { PerformancePanel } from './components/PerformancePanel';
 import { RestrictionControlCard } from './components/RestrictionControlCard';
-import { SystemInfoCard } from './components/SystemInfoCard';
-import { AnnouncementsDialog } from './components/dialogs/AnnouncementsDialog';
+import { StatusBand } from './components/StatusBand';
 import { AceInspectionDialog } from './components/dialogs/AceInspectionDialog';
+import { AffinityCoreDialog } from './components/dialogs/AffinityCoreDialog';
+import { AnnouncementsDialog } from './components/dialogs/AnnouncementsDialog';
 import { GpuSpoofDialog } from './components/dialogs/GpuSpoofDialog';
 import { RiskSettingDialog } from './components/dialogs/RiskSettingDialog';
 import { UpdateDialog } from './components/dialogs/UpdateDialog';
@@ -73,6 +74,7 @@ const riskySettingLabels: Partial<Record<RestrictionSettingKey, string>> = {
 };
 
 function App() {
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [isMonitoring, setIsMonitoring] = useState(false);
   const [targetCores, setTargetCores] = useState<number[]>([]);
   const [processStatus, setProcessStatus] = useState<ProcessStatus | null>(null);
@@ -671,6 +673,7 @@ function App() {
 
   const isAdmin = Boolean(systemInfo?.is_admin);
   const displayedHistory = perfHistory.slice(-maxVisibleHistoryPoints);
+  const effectiveTargetCores = affinityCores.length > 0 ? affinityCores : targetCores;
   const restrictionSettings: RestrictionSettings = {
     enableCpuAffinity,
     enableProcessPriority,
@@ -687,12 +690,16 @@ function App() {
     },
   }));
   const currentTheme = darkMode ? darkTheme : lightTheme;
+  const latestLog = logs.length > 0 ? logs[logs.length - 1] : null;
 
   return (
     <ThemeProvider theme={currentTheme}>
       <CssBaseline enableColorScheme />
-      <Container maxWidth="lg" sx={{ py: 1, height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div className="fa-shell">
         <AppHeader
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          gameCount={passiveActions.length}
           appVersion={APP_VERSION}
           announcementCount={hasUnseenAnnouncements ? announcements.length : 0}
           hasUpdate={hasUpdate}
@@ -702,77 +709,103 @@ function App() {
             void refresh();
             setShowUpdateDialog(true);
           }}
-          onOpenBilibiliHome={() => {
-            void openExternalLink('https://space.bilibili.com/309820452');
-          }}
           onOpenRepository={() => {
             void openExternalLink('https://github.com/shshouse/FuckACE');
           }}
           onToggleTheme={toggleDarkMode}
         />
 
-        <Box display="flex" flexDirection="column" gap={1} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <Box display="flex" flexDirection="column" gap={1} sx={{ flex: 1, minHeight: 0, overflowY: 'auto', '& > *': { flexShrink: 0 } }}>
-          <LolLauncherCard addLog={addLog} />
-          <Box display="flex" gap={1}>
-            <PerformancePanel
-              history={displayedHistory}
-              exportingReport={exportingReport}
-              overlayEnabled={overlayEnabled}
-              overlayPosition={overlayPosition}
-              onExportReport={generateReport}
-              onToggleOverlay={handleToggleOverlay}
-              onChangeOverlayPosition={handleChangeOverlayPosition}
-            />
-            <Box display="flex" flexDirection="column" gap={1} sx={{ flex: 1, minWidth: 0, maxWidth: '100%', overflow: 'hidden' }}>
-              <SystemInfoCard systemInfo={systemInfo} />
-              <MemoryCleanCard
-                status={memoryStatus}
-                cleaning={cleaning}
-                autoMemoryCleanEnabled={autoMemoryCleanOnGameStart}
-                autoMemoryCleanThreshold={autoMemoryCleanThreshold}
-                onAutoMemoryCleanChange={setAutoMemoryCleanOnGameStart}
-                onThresholdChange={setAutoMemoryCleanThreshold}
-                onCleanNow={() => {
-                  void performCleanup();
-                }}
-              />
-            </Box>
-          </Box>
-
-          <Box display="flex" gap={1}>
-            <PassiveActionsCard
-              loading={loading}
+        <main className="fa-main">
+          {/* 切换标签时保留登录引导状态和事件订阅。 */}
+          <div className="fa-scroll" hidden={activeTab !== 'home'}>
+            <StatusBand
               isAdmin={isAdmin}
-              actions={passiveActions}
-              onLowerAcePriority={lowerAcePriority}
-              onCheckRegistry={checkRegistryPriority}
-              onResetRegistry={resetRegistryPriority}
-            />
-            <RestrictionControlCard
-              settings={restrictionSettings}
-              isAdmin={isAdmin}
-              autoStartEnabled={autoStartEnabled}
               loading={loading}
               isMonitoring={isMonitoring}
-              affinityCustomized={affinityCores.length > 0}
-              targetCores={affinityCores.length > 0 ? affinityCores : targetCores}
+              targetCores={effectiveTargetCores}
               gameProcesses={gameProcesses}
               processStatus={processStatus}
-              onSettingChange={handleSettingChange}
-              onToggleAutoStartup={toggleAutoStartup}
-              onOpenAffinitySettings={() => setShowAffinityDialog(true)}
               onOpenAceInspection={() => setShowAceInspection(true)}
               onOpenGpuSpoof={() => setShowGpuSpoof(true)}
-              onExecute={executeOnce}
+              onExecute={() => {
+                void executeOnce();
+              }}
             />
-          </Box>
 
-          </Box>
-          <LogPanel logs={logs} />
-        </Box>
+            <div className="fa-home-split">
+              <RestrictionControlCard
+                settings={restrictionSettings}
+                isAdmin={isAdmin}
+                autoStartEnabled={autoStartEnabled}
+                isMonitoring={isMonitoring}
+                affinityCustomized={affinityCores.length > 0}
+                targetCores={effectiveTargetCores}
+                onSettingChange={handleSettingChange}
+                onToggleAutoStartup={toggleAutoStartup}
+                onOpenAffinitySettings={() => setShowAffinityDialog(true)}
+              />
 
-        {/* 公告对话框 */}
+              <div className="fa-col-right">
+                <MemoryCleanCard
+                  status={memoryStatus}
+                  cleaning={cleaning}
+                  autoMemoryCleanEnabled={autoMemoryCleanOnGameStart}
+                  autoMemoryCleanThreshold={autoMemoryCleanThreshold}
+                  onAutoMemoryCleanChange={setAutoMemoryCleanOnGameStart}
+                  onThresholdChange={setAutoMemoryCleanThreshold}
+                  onCleanNow={() => {
+                    void performCleanup();
+                  }}
+                />
+
+                <div className="fa-hairline" />
+
+                <LolLauncherCard addLog={addLog} />
+              </div>
+            </div>
+          </div>
+
+          {activeTab === 'games' && (
+            <div className="fa-scroll">
+              <PassiveActionsCard
+                loading={loading}
+                isAdmin={isAdmin}
+                actions={passiveActions}
+                onLowerAcePriority={lowerAcePriority}
+                onCheckRegistry={checkRegistryPriority}
+                onResetRegistry={resetRegistryPriority}
+              />
+            </div>
+          )}
+
+          {activeTab === 'monitor' && (
+            <div className="fa-scroll">
+              <PerformancePanel
+                history={displayedHistory}
+                exportingReport={exportingReport}
+                overlayEnabled={overlayEnabled}
+                overlayPosition={overlayPosition}
+                onToggleOverlay={handleToggleOverlay}
+                onChangeOverlayPosition={handleChangeOverlayPosition}
+                onExportReport={generateReport}
+              />
+            </div>
+          )}
+
+          {activeTab === 'logs' && (
+            <LogPanel
+              logs={logs}
+              onClearLogs={() => setLogs([])}
+            />
+          )}
+        </main>
+
+        <FooterBar
+          latestLog={latestLog}
+          systemInfo={systemInfo}
+          onOpenLogs={() => setActiveTab('logs')}
+        />
+
         <AnnouncementsDialog
           open={showAnnouncements}
           announcements={announcements}
@@ -820,7 +853,7 @@ function App() {
         />
 
         <FetchErrorSnackbar open={fetchError} />
-      </Container>
+      </div>
     </ThemeProvider>
   );
 }

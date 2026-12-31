@@ -1,14 +1,14 @@
-import { useLayoutEffect, useRef } from 'react';
-import { Box, Paper, Typography } from '@mui/material';
+import { useState, useLayoutEffect, useRef } from 'react';
 import type { LogEntry } from '../types/app';
 
 interface LogPanelProps {
   logs: LogEntry[];
+  onClearLogs?: () => void;
 }
 
 const BOTTOM_THRESHOLD = 24;
 
-export function LogPanel({ logs }: LogPanelProps) {
+export function LogPanel({ logs, onClearLogs }: LogPanelProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // 只有新日志到达前视图停留在底部时才自动跟随；用户上翻查看历史时不打断
   const stickToBottomRef = useRef(true);
@@ -32,38 +32,63 @@ export function LogPanel({ logs }: LogPanelProps) {
       container.scrollHeight - container.scrollTop - container.clientHeight < BOTTOM_THRESHOLD;
   };
 
+
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    const text = logs.map((entry) => `[${entry.timestamp}] ${entry.message}`).join('\n');
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
   return (
-    <Paper elevation={2} sx={{ p: 1.5, flex: '0 0 180px', maxWidth: '100%', minHeight: 0, display: 'flex', overflow: 'hidden' }}>
-      <Box
-        ref={containerRef}
-        onScroll={handleScroll}
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: 'auto',
-          border: '1px solid',
-          borderColor: 'divider',
-          borderRadius: 1,
-          p: 0.75,
-          boxSizing: 'border-box',
-          backgroundColor: 'background.default',
-        }}
-      >
-        {logs.map((log) => (
-          <Typography
-            key={log.id}
-            variant="body2"
-            sx={{
-              fontFamily: 'monospace',
-              fontSize: '0.7rem',
-              py: 0.15,
-              lineHeight: 1.4,
-            }}
+    <div className="fa-view-pad" style={{ height: '100%' }}>
+      <div className="fa-sec-head" style={{ marginBottom: 0 }}>
+        <div>
+          <div className="fa-status-title" style={{ fontSize: 14 }}>
+            运行日志
+          </div>
+          <div className="fa-row-sub" style={{ marginTop: 2 }}>
+            共 {logs.length} 条记录
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            className="fa-btn fa-btn-outline fa-btn-sm"
+            disabled={logs.length === 0}
+            onClick={handleCopy}
           >
-            [{log.timestamp}] {log.message}
-          </Typography>
-        ))}
-      </Box>
-    </Paper>
+            {copied ? '已复制' : '复制全部'}
+          </button>
+          {onClearLogs && (
+            <button
+              type="button"
+              className="fa-btn fa-btn-outline fa-btn-sm"
+              disabled={logs.length === 0}
+              onClick={onClearLogs}
+            >
+              清空
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div ref={containerRef} onScroll={handleScroll} className="fa-log-stream">
+        {logs.length === 0 ? (
+          <div style={{ color: 'var(--fa-ink-3)' }}>暂无日志记录</div>
+        ) : (
+          logs.map((log) => (
+            <div key={log.id} className="fa-log-line">
+              <span className="fa-log-ts">{log.timestamp}</span>
+              <span>{log.message}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
   );
 }

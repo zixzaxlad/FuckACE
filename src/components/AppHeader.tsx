@@ -1,116 +1,123 @@
+import { Tooltip } from '@mui/material';
 import {
-  Avatar,
-  Badge,
-  Box,
-  Button,
-  Paper,
-  Typography,
-} from '@mui/material';
-import {
-  DarkMode as DarkModeIcon,
-  GitHub as GitHubIcon,
-  LightMode as LightModeIcon,
-  Notifications as NotificationsIcon,
-  SystemUpdate as UpdateIcon,
-  VideoLibrary as VideoLibraryIcon,
-} from '@mui/icons-material';
+  BellIcon,
+  DownloadIcon,
+  GitHubMarkIcon,
+  MoonIcon,
+  SunIcon,
+} from './Icons';
+
+export type AppTab = 'home' | 'games' | 'monitor' | 'logs';
 
 interface AppHeaderProps {
+  activeTab: AppTab;
+  onTabChange: (tab: AppTab) => void;
+  gameCount: number;
   appVersion: string;
   announcementCount: number;
   hasUpdate: boolean;
   darkMode: boolean;
   onOpenAnnouncements: () => void;
   onOpenUpdates: () => void;
-  onOpenBilibiliHome: () => void | Promise<void>;
   onOpenRepository: () => void | Promise<void>;
   onToggleTheme: () => void;
 }
 
 export function AppHeader({
+  activeTab,
+  onTabChange,
+  gameCount,
   appVersion,
   announcementCount,
   hasUpdate,
   darkMode,
   onOpenAnnouncements,
   onOpenUpdates,
-  onOpenBilibiliHome,
   onOpenRepository,
   onToggleTheme,
 }: AppHeaderProps) {
+  const tabs: Array<{ id: AppTab; label: string; count?: number }> = [
+    { id: 'home', label: '概览' },
+    { id: 'games', label: '游戏优化', count: gameCount },
+    { id: 'monitor', label: '实时监控' },
+    { id: 'logs', label: '日志' },
+  ];
+
   return (
-    <Paper elevation={3} sx={{ p: 1.5, mb: 1 }}>
-      <Box display="flex" justifyContent="space-between" alignItems="center">
-        <Box display="flex" alignItems="center" gap={2}>
-          <Avatar
-            src="/logo.png"
-            sx={{ width: 36, height: 36 }}
-            variant="rounded"
-          />
-          <Box>
-            <Typography variant="h5" component="h1" color="primary" sx={{ lineHeight: 1.2 }}>
-              FuckACE v{appVersion}
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              小春正在持续监控并优化ACE占用
-            </Typography>
-          </Box>
-        </Box>
-        <Box display="flex" gap={0.5} alignItems="center" flexWrap="wrap">
-          <Badge badgeContent={announcementCount} color="info">
-            <Button
-              variant="outlined"
-              startIcon={<NotificationsIcon />}
-              onClick={onOpenAnnouncements}
-              sx={{ minWidth: 'auto', px: 0.8 }}
-              size="small"
-            >
-              公告
-            </Button>
-          </Badge>
-          <Badge badgeContent={hasUpdate ? 1 : 0} color="error">
-            <Button
-              variant="outlined"
-              startIcon={<UpdateIcon />}
-              onClick={onOpenUpdates}
-              sx={{ minWidth: 'auto', px: 0.8 }}
-              size="small"
-              color={hasUpdate ? 'error' : 'success'}
-            >
-              更新
-            </Button>
-          </Badge>
-          <Button
-            variant="outlined"
-            startIcon={<VideoLibraryIcon />}
-            onClick={onOpenBilibiliHome}
-            sx={{ minWidth: 'auto', px: 0.8 }}
-            size="small"
-            color="secondary"
+    <header className="fa-topbar">
+      <div className="fa-brand">
+        <img src="/logo.png" alt="FuckACE" className="fa-brand-logo" />
+        <span className="fa-brand-name">FuckACE</span>
+        <span className="fa-brand-ver">{appVersion}</span>
+      </div>
+
+      <nav className="fa-nav" role="tablist" aria-label="主导航">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className="fa-nav-tab"
+            onClick={() => onTabChange(tab.id)}
           >
-            B站主页
-          </Button>
-          <Button
-            variant="outlined"
-            startIcon={<GitHubIcon />}
-            onClick={onOpenRepository}
-            sx={{ minWidth: 'auto', px: 0.8 }}
-            size="small"
-            title="欢迎star！＞﹏＜"
+            <span>{tab.label}</span>
+            {tab.count !== undefined && (
+              <span className="fa-tab-count">{tab.count}</span>
+            )}
+          </button>
+        ))}
+      </nav>
+
+      <div className="fa-utils">
+        <Tooltip title={announcementCount > 0 ? `公告（${announcementCount} 条未读）` : '公告'}>
+          <button
+            type="button"
+            className="fa-icon-btn"
+            aria-label="公告"
+            onClick={onOpenAnnouncements}
           >
-            Github仓库
-          </Button>
-          <Button
-            variant="outlined"
-            startIcon={darkMode ? <LightModeIcon /> : <DarkModeIcon />}
+            <BellIcon />
+            {announcementCount > 0 && <span className="fa-dot fa-dot-info" />}
+          </button>
+        </Tooltip>
+
+        <Tooltip title={hasUpdate ? '发现新版本，点击查看更新' : '检查更新'}>
+          <button
+            type="button"
+            className="fa-icon-btn"
+            aria-label="检查更新"
+            onClick={onOpenUpdates}
+          >
+            <DownloadIcon />
+            {hasUpdate && <span className="fa-dot" />}
+          </button>
+        </Tooltip>
+
+        <Tooltip title="GitHub 仓库（欢迎 Star）">
+          <button
+            type="button"
+            className="fa-icon-btn"
+            aria-label="GitHub 仓库"
+            onClick={() => {
+              void onOpenRepository();
+            }}
+          >
+            <GitHubMarkIcon />
+          </button>
+        </Tooltip>
+
+        <Tooltip title={darkMode ? '切换浅色外观' : '切换暗色外观'}>
+          <button
+            type="button"
+            className="fa-icon-btn"
+            aria-label={darkMode ? '切换浅色外观' : '切换暗色外观'}
             onClick={onToggleTheme}
-            sx={{ minWidth: 'auto', px: 0.8 }}
-            size="small"
           >
-            {darkMode ? '浅色' : '暗色'}
-          </Button>
-        </Box>
-      </Box>
-    </Paper>
+            {darkMode ? <SunIcon /> : <MoonIcon />}
+          </button>
+        </Tooltip>
+      </div>
+    </header>
   );
 }

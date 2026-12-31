@@ -54,8 +54,8 @@ export function AffinityCoreDialog({
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
-      <DialogTitle>CPU亲和性设置</DialogTitle>
-      <DialogContent>
+      <DialogTitle>CPU 亲和性设置</DialogTitle>
+      <DialogContent dividers>
         <RadioGroup
           value={mode}
           onChange={(event) => setMode(event.target.value as 'default' | 'custom')}
@@ -64,7 +64,7 @@ export function AffinityCoreDialog({
             value="default"
             control={<Radio size="small" />}
             label={
-              <Typography variant="body2">
+              <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
                 默认：自动绑定最后一颗核心（核心 {defaultCore}，通常是能效核）
               </Typography>
             }
@@ -72,27 +72,32 @@ export function AffinityCoreDialog({
           <FormControlLabel
             value="custom"
             control={<Radio size="small" />}
-            label={<Typography variant="body2">自定义核心</Typography>}
+            label={
+              <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
+                自定义核心
+              </Typography>
+            }
           />
         </RadioGroup>
         {mode === 'custom' && (
-          <Box sx={{ mt: 1 }}>
-            <Box display="flex" flexWrap="wrap" gap={0.5}>
+          <Box sx={{ mt: 1.2 }}>
+            <Box display="flex" flexWrap="wrap" gap={0.6}>
               {Array.from({ length: totalCores }, (_, core) => (
                 <Chip
                   key={core}
                   label={core}
                   size="small"
+                  className="fa-mono"
                   color={selected.includes(core) ? 'primary' : 'default'}
                   variant={selected.includes(core) ? 'filled' : 'outlined'}
                   onClick={() => toggleCore(core)}
                 />
               ))}
             </Box>
-            <Box display="flex" justifyContent="space-between" alignItems="center" sx={{ mt: 1 }}>
-              <Typography variant="caption" color="text.secondary">
+            <Box display="flex" justifyContent="space-between" alignItems="center" sx={{ mt: 1.2 }}>
+              <Typography variant="caption" color="text.secondary" className="fa-mono">
                 {logicalCores === null
-                  ? '正在获取CPU信息...'
+                  ? '正在获取 CPU 信息...'
                   : `已选 ${selected.length} 颗${selected.length > 0 ? `：${selected.join(', ')}` : ''}`}
               </Typography>
               <Button
@@ -108,8 +113,12 @@ export function AffinityCoreDialog({
         )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>取消</Button>
+        <Button size="small" variant="outlined" onClick={onClose}>
+          取消
+        </Button>
         <Button
+          size="small"
+          variant="contained"
           disabled={!canConfirm}
           onClick={() => {
             onConfirm(mode === 'default' ? [] : selected);

@@ -1,7 +1,5 @@
-import { Box, Button, Paper, Stack, Switch, Tooltip, Typography } from '@mui/material';
-import { SaveAlt as SaveIcon } from '@mui/icons-material';
-import { MetricChart } from './MetricChart';
-import type { MetricLine } from './MetricChart';
+import { useMemo, useState } from 'react';
+import { MetricChart, type MetricLine } from './MetricChart';
 import type { OverlayPosition, PerfDataPoint } from '../types/app';
 
 interface PerformancePanelProps {
@@ -14,7 +12,10 @@ interface PerformancePanelProps {
   onChangeOverlayPosition: (position: OverlayPosition) => void;
 }
 
+type MetricFilter = 'all' | 'cpu' | 'mem' | 'io';
+
 interface ChartSection {
+  id: Exclude<MetricFilter, 'all'>;
   title: string;
   unit: string;
   tooltipFormatter: (value: unknown) => string;
@@ -22,47 +23,54 @@ interface ChartSection {
 }
 
 const chartLegendItems: ReadonlyArray<{ name: string; color: string }> = [
-  { name: 'SGuard64', color: '#f44336' },
-  { name: 'SGuardSvc64', color: '#ff9800' },
-  { name: 'ACE-Tray', color: '#42a5f5' },
-  { name: 'ACE-Service64', color: '#ab47bc' },
+  { name: 'SGuard64', color: '#e05a54' },
+  { name: 'SGuardSvc64', color: '#d89b3c' },
+  { name: 'ACE-Tray', color: '#5294e2' },
+  { name: 'ACE-Service64', color: '#9d7cd8' },
 ];
 
 const chartSections: ChartSection[] = [
   {
-    title: 'CPU（%）',
+    id: 'cpu',
+    title: 'CPU 占用（占整机 %）',
     unit: '%',
     tooltipFormatter: (value: unknown) => `${value}%`,
     lines: [
-      { dataKey: 'sguard_cpu', name: 'SGuard64', stroke: '#f44336' },
-      { dataKey: 'sguardsvc_cpu', name: 'SGuardSvc64', stroke: '#ff9800' },
-      { dataKey: 'acetray_cpu', name: 'ACE-Tray', stroke: '#42a5f5' },
-      { dataKey: 'aceservice_cpu', name: 'ACE-Service64', stroke: '#ab47bc' },
+      { dataKey: 'sguard_cpu', name: 'SGuard64', stroke: '#e05a54' },
+      { dataKey: 'sguardsvc_cpu', name: 'SGuardSvc64', stroke: '#d89b3c' },
+      { dataKey: 'acetray_cpu', name: 'ACE-Tray', stroke: '#5294e2' },
+      { dataKey: 'aceservice_cpu', name: 'ACE-Service64', stroke: '#9d7cd8' },
     ],
   },
   {
-    title: '内存 (MB)',
+    id: 'mem',
+    title: '内存占用（MB）',
     unit: 'MB',
     tooltipFormatter: (value: unknown) => `${value} MB`,
     lines: [
-      { dataKey: 'sguard_mem', name: 'SGuard64', stroke: '#f44336' },
-      { dataKey: 'sguardsvc_mem', name: 'SGuardSvc64', stroke: '#ff9800' },
-      { dataKey: 'acetray_mem', name: 'ACE-Tray', stroke: '#42a5f5' },
-      { dataKey: 'aceservice_mem', name: 'ACE-Service64', stroke: '#ab47bc' },
+      { dataKey: 'sguard_mem', name: 'SGuard64', stroke: '#e05a54' },
+      { dataKey: 'sguardsvc_mem', name: 'SGuardSvc64', stroke: '#d89b3c' },
+      { dataKey: 'acetray_mem', name: 'ACE-Tray', stroke: '#5294e2' },
+      { dataKey: 'aceservice_mem', name: 'ACE-Service64', stroke: '#9d7cd8' },
     ],
   },
   {
-    title: 'I/O (KB/s)',
+    id: 'io',
+    title: '磁盘 I/O（KB/s）',
     unit: 'KB',
     tooltipFormatter: (value: unknown) => `${value} KB/s`,
     lines: [
-      { dataKey: 'sguard_io', name: 'SGuard64', stroke: '#f44336' },
-      { dataKey: 'sguardsvc_io', name: 'SGuardSvc64', stroke: '#ff9800' },
-      { dataKey: 'acetray_io', name: 'ACE-Tray', stroke: '#42a5f5' },
-      { dataKey: 'aceservice_io', name: 'ACE-Service64', stroke: '#ab47bc' },
+      { dataKey: 'sguard_io', name: 'SGuard64', stroke: '#e05a54' },
+      { dataKey: 'sguardsvc_io', name: 'SGuardSvc64', stroke: '#d89b3c' },
+      { dataKey: 'acetray_io', name: 'ACE-Tray', stroke: '#5294e2' },
+      { dataKey: 'aceservice_io', name: 'ACE-Service64', stroke: '#9d7cd8' },
     ],
   },
 ];
+
+function sumNullable(values: Array<number | null | undefined>): number {
+  return values.reduce<number>((acc, val) => acc + (typeof val === 'number' ? val : 0), 0);
+}
 
 export function PerformancePanel({
   history,
@@ -74,84 +82,169 @@ export function PerformancePanel({
   onChangeOverlayPosition,
 }: PerformancePanelProps) {
   const nextPosition: OverlayPosition = overlayPosition === 'top-left' ? 'top-right' : 'top-left';
+  const [filter, setFilter] = useState<MetricFilter>('all');
+
+  const latestTotals = useMemo(() => {
+    const latest = history[history.length - 1];
+    if (!latest) return null;
+    return {
+      cpu: sumNullable([
+        latest.sguard_cpu,
+        latest.sguardsvc_cpu,
+        latest.acetray_cpu,
+        latest.aceservice_cpu,
+      ]),
+      mem: sumNullable([
+        latest.sguard_mem,
+        latest.sguardsvc_mem,
+        latest.acetray_mem,
+        latest.aceservice_mem,
+      ]),
+      io: sumNullable([
+        latest.sguard_io,
+        latest.sguardsvc_io,
+        latest.acetray_io,
+        latest.aceservice_io,
+      ]),
+    };
+  }, [history]);
+
+  const visibleSections =
+    filter === 'all'
+      ? chartSections
+      : chartSections.filter((section) => section.id === filter);
+
+  const chartHeight = filter === 'all' ? 88 : 220;
 
   return (
-    <Paper elevation={2} sx={{ p: 1.5, flex: 2, minWidth: 0, maxWidth: '100%' }}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5, gap: 1 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
-          ACE实时监控
-        </Typography>
-        <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap">
-          <Tooltip
-            title="在无边框/窗口化游戏左上或右上角显示无背景实时占用（Alt+Shift+O 快捷开关，独占全屏下不可见）"
-            placement="bottom"
-            arrow
-          >
-            <Stack direction="row" spacing={0.25} alignItems="center" sx={{ cursor: 'help' }}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
-                悬浮窗
-              </Typography>
-              <Switch
-                size="small"
-                checked={overlayEnabled}
-                onChange={(event) => onToggleOverlay(event.target.checked)}
-                color="primary"
-              />
-            </Stack>
-          </Tooltip>
-          <Tooltip title="点击切换悬浮窗显示在屏幕左上角或右上角" placement="bottom" arrow>
-            <Button
-              variant="outlined"
-              size="small"
-              onClick={() => onChangeOverlayPosition(nextPosition)}
-              sx={{ fontSize: '0.7rem', py: 0.2, px: 0.8, minWidth: 'auto', whiteSpace: 'nowrap' }}
-            >
-              {overlayPosition === 'top-left' ? '左上角' : '右上角'}
-            </Button>
-          </Tooltip>
-          <Button
-            variant="outlined"
-            size="small"
-            startIcon={<SaveIcon />}
-            onClick={onExportReport}
+    <div className="fa-view-pad">
+      <div className="fa-sec-head" style={{ marginBottom: 0 }}>
+        <div>
+          <div className="fa-status-title" style={{ fontSize: 14 }}>
+            ACE 实时性能监控
+          </div>
+          <div className="fa-row-sub" style={{ marginTop: 2 }}>
+            后台每 5 秒静默采样一次（已记录 {history.length} 个点）
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="fa-seg-pills" role="group" aria-label="监控指标筛选">
+            {(
+              [
+                ['all', '全部'],
+                ['cpu', 'CPU'],
+                ['mem', '内存'],
+                ['io', 'I/O'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`fa-seg-pill ${filter === id ? 'active' : ''}`}
+                onClick={() => setFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className="fa-btn fa-btn-outline fa-btn-sm"
             disabled={exportingReport || history.length === 0}
-            sx={{ fontSize: '0.7rem', py: 0.2, whiteSpace: 'nowrap' }}
+            onClick={onExportReport}
           >
             {exportingReport ? '生成中...' : '导出报告到桌面'}
-          </Button>
-        </Stack>
-      </Box>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.3 }}>
-        {chartSections.map((section) => (
-          <MetricChart
-            key={section.title}
-            title={section.title}
-            data={history}
-            unit={section.unit}
-            tooltipFormatter={section.tooltipFormatter}
-            lines={section.lines}
-          />
-        ))}
-      </Box>
-      <Box
-        sx={{
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 1.2,
-          pt: 0.3,
-        }}
-      >
-        {chartLegendItems.map((item) => (
-          <Box key={item.name} sx={{ display: 'flex', alignItems: 'center', gap: 0.4 }}>
-            <Box sx={{ width: 14, height: 3, borderRadius: 1, bgcolor: item.color }} />
-            <Typography variant="caption" sx={{ lineHeight: 1 }}>
-              {item.name}
-            </Typography>
-          </Box>
-        ))}
-      </Box>
-    </Paper>
+          </button>
+        </div>
+      </div>
+
+      <div className="fa-kpi-strip">
+        <div className="fa-kpi-cell">
+          <div className="fa-kpi-label">ACE 总 CPU</div>
+          <div className="fa-kpi-val">
+            {latestTotals ? `${latestTotals.cpu.toFixed(1)}%` : '--'}
+          </div>
+        </div>
+        <div className="fa-kpi-cell">
+          <div className="fa-kpi-label">ACE 总内存</div>
+          <div className="fa-kpi-val">
+            {latestTotals ? `${latestTotals.mem.toFixed(0)} MB` : '--'}
+          </div>
+        </div>
+        <div className="fa-kpi-cell">
+          <div className="fa-kpi-label">ACE 磁盘 I/O</div>
+          <div className="fa-kpi-val">
+            {latestTotals ? `${latestTotals.io.toFixed(1)} KB/s` : '--'}
+          </div>
+        </div>
+      </div>
+
+      <div className="fa-chart-box">
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            flexWrap: 'wrap',
+            gap: 14,
+            fontSize: 11,
+            color: 'var(--fa-ink-2)',
+          }}
+          className="fa-mono"
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginRight: 'auto' }}>
+            <span title="Alt+Shift+O 切换，无边框或窗口化游戏可见">悬浮窗</span>
+            <button
+              type="button"
+              role="switch"
+              aria-label="监控悬浮窗"
+              aria-checked={overlayEnabled}
+              className="fa-switch"
+              onClick={() => onToggleOverlay(!overlayEnabled)}
+            />
+            <button
+              type="button"
+              className="fa-mono-chip"
+              title="切换悬浮窗位置"
+              onClick={() => onChangeOverlayPosition(nextPosition)}
+            >
+              {overlayPosition === 'top-left' ? '左上角' : '右上角'}
+            </button>
+          </div>
+          {chartLegendItems.map((item) => (
+            <span
+              key={item.name}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            >
+              <span
+                style={{
+                  width: 10,
+                  height: 2,
+                  borderRadius: 1,
+                  backgroundColor: item.color,
+                  display: 'inline-block',
+                }}
+              />
+              <span>{item.name}</span>
+            </span>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {visibleSections.map((section) => (
+            <MetricChart
+              key={section.id}
+              title={section.title}
+              data={history}
+              unit={section.unit}
+              height={chartHeight}
+              tooltipFormatter={section.tooltipFormatter}
+              lines={section.lines}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }

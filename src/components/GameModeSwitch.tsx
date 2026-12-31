@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { FormControlLabel, Switch, Tooltip, Typography } from '@mui/material';
+import { Tooltip } from '@mui/material';
 
 export function GameModeSwitch() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -43,21 +43,36 @@ export function GameModeSwitch() {
     }
   };
 
+  const isChecked = enabled === true;
+
   return (
-    <Tooltip title={error || '修改 Windows 设置中的游戏模式。一键启动 LOL 时会自动开启。'} placement="bottom" arrow>
-      <FormControlLabel
-        control={
-          <Switch
-            checked={enabled === true}
-            onChange={(event) => { void change(event.target.checked); }}
-            disabled={enabled === null || saving}
-            color="success"
-            size="small"
-          />
-        }
-        label={<Typography variant="caption" color={error ? 'error' : undefined}>Windows 游戏模式</Typography>}
-        sx={{ m: 0 }}
-      />
+    <Tooltip
+      title={error || '修改 Windows 设置中的游戏模式。一键启动 LOL 时会自动开启。'}
+      placement="top"
+      arrow
+    >
+      <div className="fa-row">
+        <div className="fa-row-text">
+          <span
+            className="fa-row-title"
+            style={error ? { color: 'var(--fa-danger)' } : undefined}
+          >
+            Windows 游戏模式
+          </span>
+          <span className="fa-row-sub">与系统设置同步，启动 LOL 自动开启</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isChecked}
+          aria-label="Windows 游戏模式"
+          className="fa-switch tone-ok"
+          disabled={enabled === null || saving}
+          onClick={() => {
+            void change(!isChecked);
+          }}
+        />
+      </div>
     </Tooltip>
   );
 }

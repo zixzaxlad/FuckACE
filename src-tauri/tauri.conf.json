@@ -15,8 +15,10 @@
       {
         "label": "main",
         "title": "FuckACE",
-        "width": 900,
-        "height": 800,
+        "width": 780,
+        "height": 620,
+        "minWidth": 640,
+        "minHeight": 500,
         "resizable": true,
         "closable": true,
         "visible": false
