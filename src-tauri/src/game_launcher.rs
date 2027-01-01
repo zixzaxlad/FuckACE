@@ -1,16 +1,20 @@
+mod diagnostics;
+mod flow;
 mod login_screen;
 
-use login_screen::{LoginScreen, LoginView};
+use diagnostics::Diagnostics;
+use flow::{Action, Flow, Sample, Target, Window, STEPS};
+use login_screen::{LoginScreen, LoginView, Matches};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessesToUpdate, System};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
@@ -22,8 +26,43 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[derive(Default)]
 pub struct LauncherState {
-    running: Arc<AtomicBool>,
-    cancelled: Arc<AtomicBool>,
+    running: AtomicBool,
+    control: Arc<Control>,
+}
+
+#[derive(Default)]
+struct Control {
+    cancelled: AtomicBool,
+    pause: AtomicBool,
+    resume_id: AtomicU64,
+}
+
+impl Control {
+    fn wait_for_resume(&self, id: u64, flow: &Flow, start: Instant) -> Result<bool, String> {
+        // 手动暂停期间不轮询窗口，只有对应的用户命令可恢复。
+        while self.resume_id.load(Ordering::SeqCst) == id {
+            if flow.expired(start.elapsed()) {
+                return Ok(false);
+            }
+            wait(&self.cancelled, Duration::from_millis(100))?;
+        }
+        Ok(true)
+    }
+
+    fn resume(&self, id: u64) -> Result<(), String> {
+        self.resume_id
+            .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| "当前暂停已结束，请确认登录器状态".into())
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchStatus<'a> {
+    message: &'a str,
+    resume_id: Option<u64>,
+    can_pause: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -35,7 +74,6 @@ pub struct ClickStep {
     y: i32,
     width: i32,
     height: i32,
-    delay_seconds: u64,
 }
 
 #[derive(Deserialize)]
@@ -86,12 +124,8 @@ fn validate_steps(config: &LaunchConfig) -> Result<(), String> {
             || step.y < 0
             || step.x >= step.width
             || step.y >= step.height
-            || step.delay_seconds > 120
         {
-            return Err(format!(
-                "{}：点击位置或等待时间无效，请重新录制",
-                step.label
-            ));
+            return Err(format!("{}：点击位置无效，请重新录制", step.label));
         }
     }
     Ok(())
@@ -118,11 +152,7 @@ pub fn get_running_lol_root() -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub async fn capture_lol_click(
-    root: PathBuf,
-    label: String,
-    delay_seconds: u64,
-) -> Result<ClickStep, String> {
+pub async fn capture_lol_click(root: PathBuf, label: String) -> Result<ClickStep, String> {
     // 留出时间让用户切到登录器，只记录鼠标位置，不执行点击。
     tokio::time::sleep(Duration::from_secs(5)).await;
     let mut point = POINT::default();
@@ -142,7 +172,6 @@ pub async fn capture_lol_click(
             y: point.y,
             width: rect.right,
             height: rect.bottom,
-            delay_seconds,
         };
         validate_steps(&LaunchConfig {
             root,
@@ -169,27 +198,25 @@ fn installing_update<'a>(
     Ok(installing)
 }
 
-fn find_window(step: &ClickStep, system: &System) -> Result<Option<HWND>, String> {
-    unsafe {
-        let window = GetForegroundWindow();
-        let mut pid = 0;
-        GetWindowThreadProcessId(window, Some(&mut pid));
-        if !system
-            .process(Pid::from_u32(pid))
-            .and_then(|process| process.exe())
-            .is_some_and(|path| same_path(path, &step.executable))
-        {
-            return Ok(None);
-        }
-        let mut rect = RECT::default();
-        GetClientRect(window, &mut rect).map_err(|error| error.to_string())?;
-        Ok((rect.right == step.width && rect.bottom == step.height).then_some(window))
-    }
+fn status(
+    app: &AppHandle,
+    message: &str,
+    resume_id: Option<u64>,
+    can_pause: bool,
+) -> Result<(), String> {
+    app.emit(
+        "lol-launch-status",
+        LaunchStatus {
+            message,
+            resume_id,
+            can_pause,
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn emit(app: &AppHandle, message: &str) -> Result<(), String> {
-    app.emit("lol-launch-status", message)
-        .map_err(|error| error.to_string())
+    status(app, message, None, false)
 }
 
 fn check_cancel(cancelled: &AtomicBool) -> Result<(), String> {
@@ -236,94 +263,242 @@ fn start_program(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// 首次点击前允许登录器自行重启。换窗或按钮消失后，之前累计的等待时间作废。
-fn stable_login(
-    ready: &mut Option<(HWND, Duration)>,
-    current: Option<HWND>,
-    view: LoginView,
-    now: Duration,
-    delay: Duration,
-) -> Option<HWND> {
-    let Some(window) = current.filter(|_| view == LoginView::Ready) else {
-        *ready = None;
-        return None;
-    };
-    if let Some((previous, since)) = *ready {
-        if window == previous {
-            return (now - since >= delay).then_some(window);
-        }
-    }
-    *ready = Some((window, now));
-    None
-}
-
-fn click_target(step: &ClickStep, window: HWND) -> Result<(HWND, LPARAM), String> {
+fn click_target(step: &ClickStep, window: Window) -> Result<Target, Sample> {
     unsafe {
-        if GetForegroundWindow() != window
-            || IsIconic(window).as_bool()
-            || !IsWindowVisible(window).as_bool()
-            || !IsWindowEnabled(window).as_bool()
+        let hwnd = window.hwnd;
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != window.pid || GetForegroundWindow() != hwnd {
+            return Err(Sample::Away);
+        }
+        let mut rect = RECT::default();
+        if GetClientRect(hwnd, &mut rect).is_err()
+            || rect.right != step.width
+            || rect.bottom != step.height
         {
-            return Err("LOL 登录器不在前台或不可操作，已停止点击".into());
+            return Err(Sample::Waiting);
+        }
+        if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return Err(Sample::Hidden);
+        }
+        if !IsWindowEnabled(hwnd).as_bool() {
+            return Err(Sample::Disabled);
         }
         let mut info = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
-        GetGUIThreadInfo(0, &mut info).map_err(|e| e.to_string())?;
-        if info.hwndActive != window || GetAncestor(info.hwndFocus, GA_ROOT) != window {
-            return Err("焦点不在 LOL 登录器内，已停止点击".into());
+        if GetGUIThreadInfo(0, &mut info).is_err()
+            || info.hwndActive != hwnd
+            || GetAncestor(info.hwndFocus, GA_ROOT) != hwnd
+        {
+            return Err(Sample::Unfocused);
         }
         let mut point = POINT {
             x: step.x,
             y: step.y,
         };
-        ClientToScreen(window, &mut point)
-            .ok()
-            .map_err(|error| error.to_string())?;
-        let target = WindowFromPoint(point);
-        if GetAncestor(target, GA_ROOT) != window {
-            return Err("目标按钮被其他窗口遮挡，已停止点击".into());
+        if !ClientToScreen(hwnd, &mut point).as_bool() {
+            return Err(Sample::MappingFailed);
         }
-        ScreenToClient(target, &mut point)
-            .ok()
-            .map_err(|error| error.to_string())?;
+        let child = WindowFromPoint(point);
+        let mut child_pid = 0;
+        GetWindowThreadProcessId(child, Some(&mut child_pid));
+        if child_pid != window.pid || GetAncestor(child, GA_ROOT) != hwnd {
+            return Err(Sample::Occluded);
+        }
+        if !IsWindowEnabled(child).as_bool() {
+            return Err(Sample::Disabled);
+        }
+        if !ScreenToClient(child, &mut point).as_bool() {
+            return Err(Sample::MappingFailed);
+        }
         let coords = LPARAM(((point.y as u16 as usize) << 16 | point.x as u16 as usize) as isize);
-        Ok((target, coords))
+        Ok(Target {
+            window,
+            child,
+            coords,
+        })
     }
 }
 
-fn click(
-    step: &ClickStep,
-    window: HWND,
+fn observe(
+    config: &LaunchConfig,
+    flow: &Flow,
     screen: &mut LoginScreen,
-    cancelled: &AtomicBool,
-) -> Result<(), String> {
-    let (target, coords) = click_target(step, window)?;
-    match screen.inspect(window, step)? {
-        LoginView::Updating => return Err("登录器正在更新，已停止点击".into()),
-        LoginView::Waiting => {
-            return Err(format!(
-                "{}：未识别到对应按钮或坐标不在按钮内，已停止引导",
-                step.label
-            ))
-        }
-        LoginView::Ready => {}
+    matched: &mut Option<Matches>,
+) -> Result<Sample, String> {
+    let system = process_system();
+    let client = config.root.join("LeagueClient/LeagueClient.exe");
+    if system
+        .processes()
+        .values()
+        .filter_map(|p| p.exe())
+        .any(|path| same_path(path, &client))
+    {
+        return Ok(Sample::Client);
     }
-    if click_target(step, window)? != (target, coords) {
-        return Err("登录器目标已变化，已停止点击".into());
+    if flow.step == STEPS.len() {
+        return Ok(Sample::Waiting);
     }
-    check_cancel(cancelled)?;
-    // 定向发送给命中按钮的子窗口，避免切换前台时全局鼠标输入落到网页。
+    if installing_update(
+        &config.root,
+        system.processes().values().filter_map(|p| p.exe()),
+    )? {
+        return Ok(Sample::Updating);
+    }
+    let step = &config.steps[flow.step];
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return Ok(Sample::Unfocused);
+    }
+    let mut pid = 0;
     unsafe {
-        PostMessageW(target, WM_LBUTTONDOWN, WPARAM(1), coords).map_err(|e| e.to_string())?;
-        PostMessageW(target, WM_LBUTTONUP, WPARAM(0), coords).map_err(|e| e.to_string())?;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == std::process::id() {
+        return Ok(Sample::Controller);
+    }
+    if !system
+        .process(Pid::from_u32(pid))
+        .and_then(|p| p.exe())
+        .is_some_and(|path| same_path(path, &step.executable))
+    {
+        return Ok(Sample::Away);
+    }
+    drop(system);
+    let window = Window { hwnd, pid };
+    let target = match click_target(step, window) {
+        Ok(target) => target,
+        Err(sample) => return Ok(sample),
+    };
+    let (view, flags) = screen.inspect(hwnd, step)?;
+    match click_target(step, window) {
+        Ok(current) if current == target => {
+            *matched = flags;
+            Ok(Sample::Page(target, view))
+        }
+        Ok(_) => Ok(Sample::Redrawing),
+        Err(sample) => Ok(sample),
+    }
+}
+
+fn post_click(target: Target) -> Result<(), String> {
+    // 只向复核过的目标窗口定向投递。即使只发出按下消息也不重试。
+    unsafe {
+        for (msg, flags) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            PostMessageW(target.child, msg, WPARAM(flags), target.coords)
+                .map_err(|e| format!("点击结果不确定，请手动确认，不会重试：{e}"))?;
+        }
     }
     Ok(())
 }
 
-fn run(app: &AppHandle, config: &LaunchConfig, cancelled: &AtomicBool) -> Result<String, String> {
+fn guide(
+    app: &AppHandle,
+    config: &LaunchConfig,
+    control: &Control,
+    log: &mut Diagnostics,
+) -> Result<String, String> {
+    static NEXT_RESUME_ID: AtomicU64 = AtomicU64::new(1);
+    let mut screen = LoginScreen::load(&config.root)?;
+    let mut flow = Flow::default();
+    let start = Instant::now();
+    let mut last = String::new();
+    loop {
+        check_cancel(&control.cancelled)?;
+        let index = flow.step.min(STEPS.len() - 1);
+        let step = &config.steps[index];
+        let label = format!("{}/4 {}", index + 1, step.label);
+        let mut matched = None;
+        let sample = observe(config, &flow, &mut screen, &mut matched)?;
+        let action = if flow.step < STEPS.len() && control.pause.swap(false, Ordering::SeqCst) {
+            flow.pause("手动暂停，点继续后请切回原登录器")
+        } else {
+            flow.poll(sample, start.elapsed())
+        };
+        // 投递前再检查一次，失焦或遮挡时丢弃本轮识别结果。
+        let action = match action {
+            Action::Send(target) => match click_target(step, target.window) {
+                Ok(current) if current == target => action,
+                Ok(_) => flow.poll(Sample::Redrawing, start.elapsed()),
+                Err(reason) => flow.poll(reason, start.elapsed()),
+            },
+            _ => action,
+        };
+        match action {
+            Action::Complete => return Ok("已检测到 LOL 客户端进程，停止引导".into()),
+            Action::Manual(reason) => {
+                log.record(index + 1, reason, matched)?;
+                return Err(format!("{label} · {reason}"));
+            }
+            Action::Wait(reason) => {
+                log.record(index + 1, reason, matched)?;
+                let text = format!("{label} · {reason}");
+                if text != last {
+                    status(app, &text, None, flow.step < STEPS.len())?;
+                    last = text;
+                }
+            }
+            Action::Pause(reason) => {
+                log.record(index + 1, "用户主动暂停", matched)?;
+                let id = NEXT_RESUME_ID.fetch_add(1, Ordering::SeqCst);
+                control.resume_id.store(id, Ordering::SeqCst);
+                status(app, &format!("{label} · {reason}"), Some(id), false)?;
+                if !control.wait_for_resume(id, &flow, start)? {
+                    log.record(index + 1, "手动暂停超时", None)?;
+                    return Err(format!("{label} · 暂停超时，请在登录器中手动完成"));
+                }
+                log.record(index + 1, "用户已恢复引导", None)?;
+                last.clear();
+            }
+            Action::Send(target) => {
+                check_cancel(&control.cancelled)?;
+                if control.pause.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if let Err(err) = post_click(target) {
+                    log.record(index + 1, "点击结果未知，不会重试", matched)?;
+                    return Err(err);
+                }
+                flow.sent(start.elapsed());
+                log.record(index + 1, "已投递，等待结果", matched)?;
+                emit(app, &format!("{label} · 已发送一次，等待确认结果"))?;
+            }
+        }
+        wait(&control.cancelled, Duration::from_millis(300))?;
+    }
+}
+
+fn run(app: &AppHandle, config: &LaunchConfig, control: &Control) -> Result<String, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let mut log = Diagnostics::begin(&dir).map_err(|e| format!("无法创建本地引导诊断：{e}"))?;
+    log.record(1, "开始引导", None)?;
+    let result = launch(app, config, control, &mut log);
+    if control.cancelled.load(Ordering::SeqCst) {
+        log.record(log.step(), "已取消", None)?;
+    } else if result.is_ok() {
+        log.record(log.step(), "客户端已启动", None)?;
+    }
+    result
+}
+
+fn launch(
+    app: &AppHandle,
+    config: &LaunchConfig,
+    control: &Control,
+    log: &mut Diagnostics,
+) -> Result<String, String> {
+    let cancelled = &control.cancelled;
     validate_steps(config)?;
+    if !config
+        .steps
+        .iter()
+        .map(|step| step.label.as_str())
+        .eq(STEPS)
+    {
+        return Err("登录步骤不完整或顺序有误，请恢复四步预设".into());
+    }
     let launcher = config.root.join("Launcher/Client.exe");
     let client = config.root.join("LeagueClient/LeagueClient.exe");
     let ace = config
@@ -340,6 +515,7 @@ fn run(app: &AppHandle, config: &LaunchConfig, cancelled: &AtomicBool) -> Result
         &config.root,
         system.processes().values().filter_map(|p| p.exe()),
     )? {
+        log.record(1, "等待更新完成", None)?;
         emit(app, "等待 LOL 安装程序退出，期间不会点击…")?;
         loop {
             wait(cancelled, Duration::from_millis(500))?;
@@ -375,108 +551,7 @@ fn run(app: &AppHandle, config: &LaunchConfig, cancelled: &AtomicBool) -> Result
     if !launcher_open {
         start_program(&launcher)?;
     }
-    let mut screen = LoginScreen::load(&config.root)?;
-    let first = &config.steps[0];
-    emit(app, "等待 LOL 登录器进入登录页，请保持登录器在前台…")?;
-    let started = Instant::now();
-    let delay = Duration::from_secs(first.delay_seconds);
-    let mut previous = LoginView::Waiting;
-    let mut ready = None;
-    let window = loop {
-        check_cancel(cancelled)?;
-        let system = process_system();
-        let installing = installing_update(
-            &config.root,
-            system.processes().values().filter_map(|p| p.exe()),
-        )?;
-        let current = find_window(first, &system)?;
-        let view = if installing {
-            LoginView::Updating
-        } else if let Some(window) = current {
-            if !ace_ready(&ace, &system)? {
-                start_program(&ace)?;
-            }
-            screen.inspect(window, first)?
-        } else {
-            LoginView::Waiting
-        };
-        if view != previous {
-            match view {
-                LoginView::Updating => emit(app, "等待 LOL 更新完成，期间不会点击…")?,
-                LoginView::Waiting => emit(app, "等待前台登录器显示登录按钮…")?,
-                LoginView::Ready => emit(
-                    app,
-                    &format!(
-                        "{}：已识别按钮，等待 {} 秒后复核",
-                        first.label, first.delay_seconds
-                    ),
-                )?,
-            }
-            previous = view;
-        }
-        if let Some(window) = stable_login(&mut ready, current, view, started.elapsed(), delay) {
-            break window;
-        }
-        if started.elapsed() >= Duration::from_secs(120) + delay {
-            return Err("等待登录页超时，未执行点击，请检查更新进度和登录器窗口".into());
-        }
-        wait(cancelled, Duration::from_millis(500))?;
-    };
-    click(first, window, &mut screen, cancelled)?;
-    emit(app, &format!("已发送点击：{}", first.label))?;
-    for step in &config.steps[1..] {
-        emit(
-            app,
-            &format!("{}：等待 {} 秒后检查按钮", step.label, step.delay_seconds),
-        )?;
-        let delay = Duration::from_secs(step.delay_seconds);
-        let started = Instant::now();
-        loop {
-            check_cancel(cancelled)?;
-            let system = process_system();
-            if installing_update(
-                &config.root,
-                system.processes().values().filter_map(|p| p.exe()),
-            )? {
-                return Err("LOL 正在安装更新，已停止引导".into());
-            }
-            if find_window(step, &system)? != Some(window) {
-                return Err(format!(
-                    "{}：登录器失焦、重建或大小改变，已停止引导",
-                    step.label
-                ));
-            }
-            if !ace_ready(&ace, &system)? {
-                start_program(&ace)?;
-            }
-            if started.elapsed() >= delay {
-                break;
-            }
-            wait(cancelled, Duration::from_millis(500))?;
-        }
-        click(step, window, &mut screen, cancelled)?;
-        emit(app, &format!("已发送点击：{}", step.label))?;
-    }
-    emit(app, "点击完成，等待 LOL 客户端启动…")?;
-    let started = Instant::now();
-    loop {
-        check_cancel(cancelled)?;
-        let system = process_system();
-        if !ace_ready(&ace, &system)? {
-            start_program(&ace)?;
-        }
-        if system
-            .processes()
-            .values()
-            .any(|process| process.exe().is_some_and(|path| same_path(path, &client)))
-        {
-            return Ok("LOL 客户端进程已启动，内置 ACE 路径已确认；引导结束".into());
-        }
-        if started.elapsed() > Duration::from_secs(120) {
-            return Err("点击完成后 120 秒内未检测到 LOL 客户端，请检查登录或大区选择".into());
-        }
-        wait(cancelled, Duration::from_secs(1))?;
-    }
+    guide(app, config, control, log)
 }
 
 #[tauri::command]
@@ -489,16 +564,28 @@ pub async fn start_lol_origin(
         .running
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .map_err(|_| "已有 LOL 引导任务正在运行".to_string())?;
-    state.cancelled.store(false, Ordering::SeqCst);
-    let cancelled = state.cancelled.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || run(&app, &config, &cancelled)).await;
+    let control = state.control.clone();
+    control.cancelled.store(false, Ordering::SeqCst);
+    control.pause.store(false, Ordering::SeqCst);
+    let result = tauri::async_runtime::spawn_blocking(move || run(&app, &config, &control)).await;
+    state.control.resume_id.store(0, Ordering::SeqCst);
     state.running.store(false, Ordering::SeqCst);
     result.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
+pub fn pause_lol_origin(state: State<'_, LauncherState>) {
+    state.control.pause.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub fn resume_lol_origin(state: State<'_, LauncherState>, resume_id: u64) -> Result<(), String> {
+    state.control.resume(resume_id)
+}
+
+#[tauri::command]
 pub fn cancel_lol_origin(state: State<'_, LauncherState>) {
-    state.cancelled.store(true, Ordering::SeqCst);
+    state.control.cancelled.store(true, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -524,7 +611,6 @@ mod tests {
             y: 20,
             width: 800,
             height: 600,
-            delay_seconds: 2,
         };
         let config = |step| LaunchConfig {
             root: "D:/LOL".into(),
@@ -534,10 +620,6 @@ mod tests {
         step.executable = "D:/LOL/Launcher/qbblinktrial/browser.exe".into();
         assert!(validate_steps(&config(step.clone())).is_err());
         step.executable = "D:/LOL/Launcher/Client.exe".into();
-        assert!(click_target(&step, unsafe {
-            windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow()
-        })
-        .is_err());
         assert!(validate_steps(&config(step.clone())).is_ok());
         step.x = 800;
         assert!(validate_steps(&config(step)).is_err());
@@ -559,26 +641,42 @@ mod tests {
     }
 
     #[test]
-    fn startup_waits_for_stable_login_after_update_or_restart() {
-        let mut ready = None;
-        let first = HWND(1 as _);
-        let second = HWND(2 as _);
-        let mut poll = |window, view, seconds| {
-            stable_login(
-                &mut ready,
-                window,
-                view,
-                Duration::from_secs(seconds),
-                Duration::from_secs(8),
-            )
+    fn manual_pause_waits_for_explicit_continue_or_cancel_even_with_a_ready_page() {
+        let control = Control::default();
+        let mut flow = Flow::default();
+        let target = Target {
+            window: Window {
+                hwnd: HWND(1 as _),
+                pid: 1,
+            },
+            child: HWND(2 as _),
+            coords: LPARAM(0),
         };
-        assert_eq!(poll(Some(first), LoginView::Ready, 0), None);
-        assert_eq!(poll(Some(first), LoginView::Updating, 8), None);
-        assert_eq!(poll(None, LoginView::Waiting, 45), None);
-        assert_eq!(poll(Some(first), LoginView::Ready, 46), None);
-        assert_eq!(poll(Some(second), LoginView::Ready, 54), None);
-        assert_eq!(poll(Some(second), LoginView::Ready, 61), None);
-        assert_eq!(poll(Some(second), LoginView::Ready, 62), Some(second));
+        let ready = Sample::Page(target, LoginView::Ready);
+        assert!(matches!(flow.poll(ready, Duration::ZERO), Action::Wait(_)));
+        assert!(matches!(flow.pause("手动暂停"), Action::Pause(_)));
+        control.resume_id.store(42, Ordering::SeqCst);
+        let expired = Instant::now() - flow::TIMEOUT;
+        assert!(!control.wait_for_resume(42, &flow, expired).unwrap());
+        assert_eq!(control.resume_id.load(Ordering::SeqCst), 42);
+        control.resume(42).unwrap();
+        assert!(control.wait_for_resume(42, &flow, Instant::now()).unwrap());
+        assert!(matches!(flow.poll(ready, Duration::ZERO), Action::Wait(_)));
+        assert_eq!(flow.poll(ready, Duration::ZERO), Action::Send(target));
+        control.resume_id.store(43, Ordering::SeqCst);
+        control.cancelled.store(true, Ordering::SeqCst);
+        assert!(control.wait_for_resume(43, &flow, Instant::now()).is_err());
+    }
+
+    #[test]
+    fn continue_is_single_use_and_cannot_release_a_later_pause() {
+        let control = Control::default();
+        control.resume_id.store(1, Ordering::SeqCst);
+        assert!(control.resume(1).is_ok());
+        assert!(control.resume(1).is_err());
+        control.resume_id.store(2, Ordering::SeqCst);
+        assert!(control.resume(1).is_err());
+        assert!(control.resume(2).is_ok());
     }
 
     #[test]

@@ -11,6 +11,9 @@ import {
   Typography,
 } from '@mui/material';
 import {
+  type LaunchStatus,
+  pauseLolOrigin,
+  resumeLolOrigin,
   cancelLolOrigin,
   captureLolClick,
   getRunningLolRoot,
@@ -23,24 +26,31 @@ import { CloseIcon, PlaySolidIcon, StopSolidIcon } from './Icons';
 
 interface LolLauncherCardProps {
   addLog: (message: string) => void;
+  onRunningChange: (running: boolean) => void;
 }
 
-const DEFAULT_STATUS_TEXT = '就绪 · QQ 需已登录，大区需已选为艾欧尼亚';
+const DEFAULT_STATUS_TEXT = '就绪 · 沿用登录器已选的快捷账号和艾欧尼亚，切回后自动复核';
 const PRESET_HINT_TEXT =
-  '预设来自 4K 截图，登录器客户区为 1920×1152。QQ 需已登录，协议需已勾选，大区需已记住为艾欧尼亚。请保持登录器在前台。首次点击前如遇更新，会等待登录页就绪后继续。开始点击后如遇更新、失焦或按钮不符，会停止引导。窗口大小或缩放变化后可重新录制。';
+  '预设客户区为 1920×1152，坐标相对窗口左上角。自检期间只等待，每步连续两次识别后只点击一次，已在快捷页会跳过切换。失焦或遮挡时自动暂停，回到原登录器后自动复核。只有手动暂停需要点继续。仅使用官方登录器中已选定的唯一快捷账号和艾欧尼亚，不会改选。选择不明、扫码、密码或验证请在官方登录器处理。每步最多等待 120 秒。';
+const DIAGNOSTIC_HINT_TEXT =
+  '本地诊断只保留最近两轮的时间、步骤、原因和匹配结果。文件位于 %LOCALAPPDATA%\\com.shshouse.FuckACE\\ 下的 lol-guide.jsonl 和 lol-guide.previous.jsonl。';
 
-export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
+export function LolLauncherCard({ addLog, onRunningChange }: LolLauncherCardProps) {
   const [config, setConfig] = useState(loadLaunchConfig);
   const [running, setRunning] = useState(false);
+  const [resumeId, setResumeId] = useState<number | null>(null);
+  const [canPause, setCanPause] = useState(false);
   const [recording, setRecording] = useState<number | null>(null);
   const [status, setStatus] = useState(DEFAULT_STATUS_TEXT);
   const [error, setError] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
 
   useEffect(() => {
-    const subscription = listen<string>('lol-launch-status', ({ payload }) => {
-      setStatus(payload);
-      addLog(`[LOL] ${payload}`);
+    const subscription = listen<LaunchStatus>('lol-launch-status', ({ payload }) => {
+      setStatus(payload.message);
+      setResumeId(payload.resumeId);
+      setCanPause(payload.canPause);
+      addLog(`[LOL] ${payload.message}`);
     });
     return () => {
       void subscription.then((unlisten) => unlisten());
@@ -58,6 +68,7 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
   };
 
   const launch = async () => {
+    onRunningChange(true);
     setRunning(true);
     setError(false);
     setStatus('正在检查启动环境…');
@@ -68,7 +79,10 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
     } catch (failure) {
       reportError(failure);
     } finally {
+      onRunningChange(false);
       setRunning(false);
+      setResumeId(null);
+      setCanPause(false);
     }
   };
 
@@ -89,7 +103,7 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
     setStatus('5 秒后记录鼠标位置，请切到登录器并将鼠标停在对应按钮上（无需点击）');
     try {
       const step = config.steps[index];
-      const captured = await captureLolClick(config.root, step.label, step.delaySeconds);
+      const captured = await captureLolClick(config.root, step.label);
       setConfig((previous) => ({
         ...previous,
         steps: previous.steps.map((value, i) => (i === index ? captured : value)),
@@ -112,6 +126,7 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
           <button
             type="button"
             className="fa-text-link"
+            disabled={running}
             onClick={() => setConfigOpen(true)}
           >
             目录与坐标
@@ -133,19 +148,45 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
           {status}
         </p>
 
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            className="fa-btn fa-btn-outline"
-            style={{ flex: 1 }}
-            disabled={busy || !config.root}
-            onClick={() => {
-              void launch();
-            }}
-          >
-            <PlaySolidIcon />
-            <span>{running ? '引导启动中...' : '一键启动'}</span>
-          </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {!running && (
+            <button
+              type="button"
+              className="fa-btn fa-btn-outline"
+              style={{ flex: 1 }}
+              disabled={busy || !config.root}
+              onClick={() => {
+                void launch();
+              }}
+            >
+              <PlaySolidIcon />
+              <span>一键启动</span>
+            </button>
+          )}
+
+          {running && canPause && (
+            <button
+              type="button"
+              className="fa-btn fa-btn-outline"
+              onClick={() => { void pauseLolOrigin().catch(reportError); }}
+            >
+              暂停
+            </button>
+          )}
+
+          {running && resumeId !== null && (
+            <button
+              type="button"
+              className="fa-btn fa-btn-solid"
+              onClick={() => {
+                setResumeId(null);
+                setStatus('请切回原登录器，正在重新核验…');
+                void resumeLolOrigin(resumeId).catch(reportError);
+              }}
+            >
+              继续
+            </button>
+          )}
 
           {running && (
             <button
@@ -223,6 +264,9 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
             <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.55 }}>
               {PRESET_HINT_TEXT}
             </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+              {DIAGNOSTIC_HINT_TEXT}
+            </Typography>
 
             <Box display="flex" flexDirection="column" gap={1}>
               {config.steps.map((step, index) => (
@@ -242,15 +286,15 @@ export function LolLauncherCard({ addLog }: LolLauncherCardProps) {
                   <Typography variant="body2" sx={{ flex: '1 1 160px', fontSize: '0.78rem' }}>
                     {index + 1}. {step.label}
                   </Typography>
-                  {(['x', 'y', 'delaySeconds'] as const).map((field) => (
+                  {(['x', 'y'] as const).map((field) => (
                     <TextField
                       key={field}
                       size="small"
                       type="number"
-                      label={field === 'delaySeconds' ? '等待(秒)' : field.toUpperCase()}
+                      label={field.toUpperCase()}
                       value={step[field]}
                       disabled={busy}
-                      sx={{ width: field === 'delaySeconds' ? 88 : 78 }}
+                      sx={{ width: 78 }}
                       onChange={(event) => {
                         const value = Number(event.target.value);
                         setConfig((previous) => ({

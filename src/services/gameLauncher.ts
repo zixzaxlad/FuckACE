@@ -7,7 +7,12 @@ export interface ClickStep {
   y: number;
   width: number;
   height: number;
-  delaySeconds: number;
+}
+
+export interface LaunchStatus {
+  message: string;
+  resumeId: number | null;
+  canPause: boolean;
 }
 
 export interface LaunchConfig {
@@ -19,10 +24,10 @@ export interface LaunchConfig {
 export function screenshotSteps(root: string): ClickStep[] {
   const executable = `${root.replace(/[/\\]+$/, '')}\\Launcher\\Client.exe`;
   return [
-    { label: 'QQ 登录', x: 1721, y: 482, delaySeconds: 8 },
-    { label: '切换至快速登录', x: 1721, y: 923, delaySeconds: 3 },
-    { label: '确定快捷登录', x: 1721, y: 842, delaySeconds: 3 },
-    { label: '确认选择大区（艾欧尼亚）', x: 1371, y: 953, delaySeconds: 8 },
+    { label: 'QQ 登录', x: 1721, y: 482 },
+    { label: '切换至快速登录', x: 1721, y: 923 },
+    { label: '确定快捷登录', x: 1721, y: 842 },
+    { label: '确认选择大区（艾欧尼亚）', x: 1371, y: 953 },
   ].map((step) => ({ ...step, executable, width: 1920, height: 1152 }));
 }
 
@@ -30,7 +35,12 @@ const configKey = 'fuckace.lol-origin';
 
 export function loadLaunchConfig(): LaunchConfig {
   const saved = localStorage.getItem(configKey);
-  return saved === null ? { root: '', steps: screenshotSteps('') } : JSON.parse(saved);
+  if (saved === null) return { root: '', steps: screenshotSteps('') };
+  const config: LaunchConfig = JSON.parse(saved);
+  for (const step of config.steps) {
+    if ('delaySeconds' in step) delete step.delaySeconds;
+  }
+  return config;
 }
 
 export function saveLaunchConfig(config: LaunchConfig) {
@@ -41,6 +51,14 @@ export function startLolOrigin(config: LaunchConfig) {
   return invoke<string>('start_lol_origin', { config });
 }
 
+export function pauseLolOrigin() {
+  return invoke<void>('pause_lol_origin');
+}
+
+export function resumeLolOrigin(resumeId: number) {
+  return invoke<void>('resume_lol_origin', { resumeId });
+}
+
 export function cancelLolOrigin() {
   return invoke<void>('cancel_lol_origin');
 }
@@ -49,6 +67,6 @@ export function getRunningLolRoot() {
   return invoke<string>('get_running_lol_root');
 }
 
-export function captureLolClick(root: string, label: string, delaySeconds: number) {
-  return invoke<ClickStep>('capture_lol_click', { root, label, delaySeconds });
+export function captureLolClick(root: string, label: string) {
+  return invoke<ClickStep>('capture_lol_click', { root, label });
 }

@@ -2683,6 +2683,8 @@ pub fn run() {
             game_launcher::get_running_lol_root,
             game_launcher::capture_lol_click,
             game_launcher::start_lol_origin,
+            game_launcher::pause_lol_origin,
+            game_launcher::resume_lol_origin,
             game_launcher::cancel_lol_origin,
             game_mode::get_game_mode,
             game_mode::set_game_mode,

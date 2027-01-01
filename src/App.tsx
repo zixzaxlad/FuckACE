@@ -74,6 +74,7 @@ const riskySettingLabels: Partial<Record<RestrictionSettingKey, string>> = {
 };
 
 function App() {
+  const lolRunning = useRef(false);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [isMonitoring, setIsMonitoring] = useState(false);
   const [targetCores, setTargetCores] = useState<number[]>([]);
@@ -518,7 +519,7 @@ function App() {
       return;
     }
 
-    if (hasAutoRestricted) {
+    if (hasAutoRestricted && !lolRunning.current) {
       addLog('ACE进程已关闭，显示窗口');
       const win = getCurrentWindow();
       void win.unminimize().catch(() => {});
@@ -542,7 +543,7 @@ function App() {
   }, [autoMemoryCleanThreshold, memoryStatus, cleaning, addLog, performCleanup]);
 
   useEffect(() => {
-    if (!hasUpdate) return;
+    if (!hasUpdate || lolRunning.current) return;
     setShowUpdateDialog(true);
     // 自启动时窗口收在托盘，用户看不到弹窗：把窗口提到前台
     const win = getCurrentWindow();
@@ -760,7 +761,10 @@ function App() {
 
                 <div className="fa-hairline" />
 
-                <LolLauncherCard addLog={addLog} />
+                <LolLauncherCard
+                  addLog={addLog}
+                  onRunningChange={(running) => { lolRunning.current = running; }}
+                />
               </div>
             </div>
           </div>

@@ -35,4 +35,5 @@ winreg = "0.52"
 tauri-plugin-single-instance = "2.4.0"
 base64 = "0.22"
 image-webp = "0.2"
+fontdue = { version = "0.9", default-features = false, features = ["std"] }
 
